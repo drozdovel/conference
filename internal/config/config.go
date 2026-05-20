@@ -1,0 +1,196 @@
+// Package config loads runtime configuration from environment variables.
+package config
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/joho/godotenv"
+)
+
+// Config is the fully-resolved application configuration.
+type Config struct {
+	HTTPAddr    string
+	CORSOrigins []string
+
+	DatabaseURL string
+
+	JWTSecret string
+
+	LiveKit       LiveKitConfig
+	Room          RoomConfig
+	S3            S3Config
+	Transcription TranscriptionConfig
+}
+
+// LiveKitConfig holds SFU connection details.
+type LiveKitConfig struct {
+	APIURL    string // backend -> LiveKit (HTTP)
+	WSURL     string // browser -> LiveKit (WebSocket)
+	APIKey    string
+	APISecret string
+}
+
+// RoomConfig holds defaults applied to every LiveKit room created by the backend.
+type RoomConfig struct {
+	EmptyTimeout     uint32
+	DepartureTimeout uint32
+	MaxParticipants  uint32
+}
+
+// S3Config holds the recording storage target.
+type S3Config struct {
+	Endpoint       string
+	Region         string
+	Bucket         string
+	Prefix         string // key prefix for every recording object, e.g. "record/"
+	AccessKey      string
+	SecretKey      string
+	ForcePathStyle bool
+}
+
+// TranscriptionConfig holds the post-meeting transcription provider. The
+// provider is abstract: any service exposing an OpenAI-spec
+// POST /audio/transcriptions endpoint works, so it can be swapped purely
+// through these env vars. Transcription stays disabled while it is unset.
+type TranscriptionConfig struct {
+	BaseURL string
+	APIKey  string
+	Model   string
+	// Language is an optional ISO-639-1 hint (e.g. "ru") passed to the
+	// provider. Empty leaves the provider to auto-detect the spoken language.
+	Language string
+}
+
+// Load reads .env (if present) and resolves configuration, failing fast on
+// missing required values.
+func Load() (Config, error) {
+	// .env is optional: in production the environment is populated directly.
+	_ = godotenv.Load()
+
+	cfg := Config{
+		HTTPAddr:    env("HTTP_ADDR", ":8080"),
+		CORSOrigins: splitCSV(env("CORS_ORIGINS", "http://localhost:5173")),
+		DatabaseURL: env("DATABASE_URL", ""),
+
+		JWTSecret: env("JWT_SECRET", ""),
+
+		LiveKit: LiveKitConfig{
+			APIURL:    env("LIVEKIT_API_URL", "http://localhost:7880"),
+			WSURL:     env("LIVEKIT_WS_URL", "ws://localhost:7880"),
+			APIKey:    env("LIVEKIT_API_KEY", ""),
+			APISecret: env("LIVEKIT_API_SECRET", ""),
+		},
+		Room: RoomConfig{
+			EmptyTimeout:     uint32(envInt("ROOM_EMPTY_TIMEOUT", 300)),
+			DepartureTimeout: uint32(envInt("ROOM_DEPARTURE_TIMEOUT", 20)),
+			MaxParticipants:  uint32(envInt("ROOM_MAX_PARTICIPANTS", 50)),
+		},
+		// S3 env names match the voice project so a single block of
+		// credentials works across both; legacy S3_* names stay as fallbacks.
+		S3: S3Config{
+			Endpoint:       envAny("", "S3_ENDPOINT_URL", "S3_ENDPOINT"),
+			Region:         envAny("us-east-1", "AWS_DEFAULT_REGION", "S3_REGION"),
+			Bucket:         env("S3_BUCKET", ""),
+			Prefix:         env("S3_PREFIX", "record/"),
+			AccessKey:      envAny("", "AWS_ACCESS_KEY_ID", "S3_ACCESS_KEY"),
+			SecretKey:      envAny("", "AWS_SECRET_ACCESS_KEY", "S3_SECRET_KEY"),
+			ForcePathStyle: envBool("S3_FORCE_PATH_STYLE", false),
+		},
+		// Provider-agnostic OpenAI-spec endpoint. The COMMON_* fallbacks let a
+		// single block of aggregator credentials be shared with the voice
+		// project; nothing here is tied to a specific vendor.
+		Transcription: TranscriptionConfig{
+			BaseURL:  envAny("", "TRANSCRIPTION_BASE_URL", "COMMON_BASE_URL"),
+			APIKey:   envAny("", "TRANSCRIPTION_API_KEY", "COMMON_API_KEY"),
+			Model:    env("TRANSCRIPTION_MODEL", "openai/whisper-1"),
+			Language: env("TRANSCRIPTION_LANGUAGE", ""),
+		},
+	}
+
+	if err := cfg.validate(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
+}
+
+// RecordingConfigured reports whether S3 credentials are present. Recording
+// endpoints stay disabled (HTTP 501) until they are.
+func (c Config) RecordingConfigured() bool {
+	return c.S3.Bucket != "" && c.S3.AccessKey != "" && c.S3.SecretKey != ""
+}
+
+func (c Config) validate() error {
+	var missing []string
+	required := map[string]string{
+		"DATABASE_URL":       c.DatabaseURL,
+		"JWT_SECRET":         c.JWTSecret,
+		"LIVEKIT_API_KEY":    c.LiveKit.APIKey,
+		"LIVEKIT_API_SECRET": c.LiveKit.APISecret,
+	}
+	for name, value := range required {
+		if strings.TrimSpace(value) == "" {
+			missing = append(missing, name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing required env vars: %s", strings.Join(missing, ", "))
+	}
+	if len(c.JWTSecret) < 16 {
+		return fmt.Errorf("JWT_SECRET must be at least 16 characters")
+	}
+	return nil
+}
+
+// SessionTTL is how long an admin session JWT stays valid.
+func (c Config) SessionTTL() time.Duration { return 12 * time.Hour }
+
+func env(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
+// envAny returns the first non-empty value among keys, or fallback. It lets a
+// setting be supplied under either its canonical or a legacy env name.
+func envAny(fallback string, keys ...string) string {
+	for _, key := range keys {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+	}
+	return fallback
+}
+
+func envInt(key string, fallback int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return fallback
+}
+
+func envBool(key string, fallback bool) bool {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
+		}
+	}
+	return fallback
+}
+
+func splitCSV(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}

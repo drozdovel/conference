@@ -1,0 +1,33 @@
+# LiveKit SFU configuration for local development.
+# ⚠️  The key/secret below are DEV-ONLY. Generate fresh ones for production
+#     (`livekit-server generate-keys`) and keep them out of version control.
+port: 7880
+log_level: info
+
+rtc:
+  tcp_port: 7881
+  port_range_start: 50000
+  port_range_end: 50019
+  # Local dev: clients reach the SFU on localhost, no NAT traversal needed.
+  use_external_ip: false
+
+redis:
+  address: redis:6379
+
+# apiKey: apiSecret — must match LIVEKIT_API_KEY / LIVEKIT_API_SECRET in .env
+# and deployments/egress.yaml.
+keys:
+  APIconfdevkey: confdevsecret_change_in_production_0123456789ab
+
+# Room events are pushed to the backend. host.docker.internal resolves to the
+# host machine where `make run` serves the API (Docker Desktop on macOS/Windows).
+webhook:
+  api_key: APIconfdevkey
+  urls:
+    - http://host.docker.internal:8080/api/v1/livekit/webhook
+
+room:
+  # Auto-created rooms (e.g. permanent rooms) inherit these defaults.
+  empty_timeout: 300
+  departure_timeout: 20
+  max_participants: 50

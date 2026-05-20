@@ -1,0 +1,300 @@
+// Types mirror the JSON shapes returned by the Go backend.
+
+// --- companies, users & auth ---
+
+export type UserRole = 'admin' | 'member'
+
+/** Company is a tenant: it groups its users and rooms. */
+export interface Company {
+  id: string
+  name: string
+  createdAt: string
+  updatedAt: string
+}
+
+/** User is an account belonging to exactly one company. */
+export interface User {
+  id: string
+  companyId: string
+  email: string
+  name: string
+  role: UserRole
+  createdAt: string
+  updatedAt: string
+}
+
+/** AuthResponse is returned by register and login: a session plus the account. */
+export interface AuthResponse {
+  token: string
+  expiresAt: string
+  user: User
+  company: Company
+}
+
+/** Account is the signed-in user together with their company. */
+export interface Account {
+  user: User
+  company: Company
+}
+
+export interface RegisterInput {
+  companyName: string
+  name: string
+  email: string
+  password: string
+}
+
+export interface LoginInput {
+  email: string
+  password: string
+}
+
+export interface CreateUserInput {
+  name: string
+  email: string
+  password: string
+  role: UserRole
+}
+
+// --- API tokens ---
+
+/** ApiToken is a long-lived, company-scoped credential for programmatic admin
+ *  access (Claude Code / the MCP server). The secret never appears here — only
+ *  its prefix, for identification. */
+export interface ApiToken {
+  id: string
+  companyId: string
+  createdBy?: string
+  name: string
+  prefix: string
+  role: UserRole
+  lastUsedAt?: string
+  expiresAt?: string
+  revokedAt?: string
+  createdAt: string
+}
+
+/** MintedToken is returned once, when a token is created: the stored token plus
+ *  its plaintext secret. The secret is never persisted and never shown again. */
+export interface MintedToken {
+  token: ApiToken
+  secret: string
+}
+
+/** CreateTokenInput mints an API token. expiresInDays of 0 means it never
+ *  expires. */
+export interface CreateTokenInput {
+  name: string
+  role: UserRole
+  expiresInDays: number
+}
+
+// --- rooms ---
+
+export type RoomType = 'conference' | 'permanent'
+export type RoomStatus = 'active' | 'archived'
+
+export interface Room {
+  id: string
+  slug: string
+  name: string
+  description: string
+  type: RoomType
+  status: RoomStatus
+  /** password is plaintext so the host can view and share it; it is only ever
+   *  returned on the authenticated room endpoints, never the public one. */
+  password: string
+  waitingRoom: boolean
+  scheduledAt?: string
+  maxParticipants: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface PublicRoom {
+  slug: string
+  name: string
+  description: string
+  type: RoomType
+  requiresPassword: boolean
+  waitingRoom: boolean
+}
+
+export interface JoinResponse {
+  token: string
+  wsUrl: string
+  roomName: string
+  roomTitle: string
+  identity: string
+  displayName: string
+  isHost: boolean
+}
+
+/** JoinResult is the outcome of a public join attempt: the guest is either
+ *  admitted straight away or parked in the waiting room. */
+export type JoinResult =
+  | { status: 'admitted'; join: JoinResponse }
+  | { status: 'waiting'; requestId: string }
+
+/** LobbyRequest is one pending waiting-room guest shown to the host. */
+export interface LobbyRequest {
+  id: string
+  displayName: string
+  createdAt: string
+}
+
+/** LobbyPoll is the state of a guest's waiting-room request while they poll.
+ *  Once status is 'admitted', join carries a fresh LiveKit token. */
+export interface LobbyPoll {
+  status: 'pending' | 'admitted' | 'denied'
+  join?: JoinResponse
+}
+
+export interface Participant {
+  identity: string
+  name: string
+  sid: string
+  isHost: boolean
+  joinedAt: number
+  hasAudio: boolean
+  audioMuted: boolean
+  hasVideo: boolean
+}
+
+export type FileKind = 'composite_video' | 'participant_audio'
+export type FileStatus = 'starting' | 'active' | 'complete' | 'failed' | 'aborted'
+export type SessionStatus = 'active' | 'completed' | 'failed'
+
+export interface RecordingFile {
+  id: string
+  sessionId: string
+  egressId: string
+  kind: FileKind
+  participantIdentity?: string
+  participantName?: string
+  trackSid?: string
+  status: FileStatus
+  s3Key?: string
+  sizeBytes: number
+  durationMs: number
+  startedAt?: string
+  endedAt?: string
+  createdAt: string
+}
+
+export interface RecordingSession {
+  id: string
+  roomId: string
+  livekitRoom: string
+  status: SessionStatus
+  startedBy: string
+  error?: string
+  startedAt: string
+  endedAt?: string
+  files: RecordingFile[]
+}
+
+export interface CreateRoomInput {
+  name: string
+  description: string
+  type: RoomType
+  maxParticipants: number
+}
+
+/** UpdateRoomInput is a partial room update; an omitted field is left
+ *  unchanged. */
+export interface UpdateRoomInput {
+  slug?: string
+  name?: string
+  description?: string
+  password?: string
+  waitingRoom?: boolean
+  maxParticipants?: number
+}
+
+// --- meeting sessions, chat & transcripts ---
+
+export type MeetingStatus = 'live' | 'ended'
+
+/** MeetingSession is one occupied lifetime of a room. */
+export interface MeetingSession {
+  id: string
+  roomId: string
+  livekitRoom: string
+  status: MeetingStatus
+  startedAt: string
+  endedAt?: string
+}
+
+/** SessionSummary is a MeetingSession enriched with counts for the list view.
+ *  roomName / roomSlug are present on the company-wide listing. */
+export interface SessionSummary extends MeetingSession {
+  roomName?: string
+  roomSlug?: string
+  messageCount: number
+  recordingCount: number
+  transcriptStatus: string
+}
+
+/** SessionPage is one page of a session search. */
+export interface SessionPage {
+  items: SessionSummary[]
+  total: number
+  limit: number
+  offset: number
+}
+
+/** SessionFilters narrows and paginates a session listing. The duration bounds
+ *  are in seconds. */
+export interface SessionFilters {
+  from?: string
+  to?: string
+  status?: MeetingStatus
+  minDuration?: number
+  maxDuration?: number
+  limit?: number
+  offset?: number
+}
+
+/** ChatMessage is one in-room chat message attributed to its sender. */
+export interface ChatMessage {
+  id: string
+  roomSessionId: string
+  identity: string
+  name: string
+  body: string
+  createdAt: string
+}
+
+export type TranscriptStatus = 'pending' | 'processing' | 'complete' | 'failed'
+
+/** TranscriptSegment is one utterance on the shared meeting timeline. */
+export interface TranscriptSegment {
+  id: string
+  transcriptId: string
+  identity: string
+  name: string
+  startMs: number
+  endMs: number
+  text: string
+}
+
+/** Transcript is the merged, speaker-attributed transcript of a meeting. */
+export interface Transcript {
+  id: string
+  roomSessionId: string
+  status: TranscriptStatus
+  model: string
+  error?: string
+  createdAt: string
+  updatedAt: string
+  segments: TranscriptSegment[]
+}
+
+/** SessionDetail is one meeting session with everything it produced. */
+export interface SessionDetail {
+  session: MeetingSession
+  recordings: RecordingSession[]
+  chat: ChatMessage[]
+  transcript?: Transcript
+}

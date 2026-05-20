@@ -1,0 +1,59 @@
+# Local infrastructure for the conference MVP.
+# The Go backend and the React frontend run on the host (`make run`, `make web-dev`);
+# this file only provisions the stateful / media services.
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: conference
+      POSTGRES_PASSWORD: conference
+      POSTGRES_DB: conference
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U conference"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --save "" --appendonly no
+    # Not published to the host: only livekit + egress reach it, over the
+    # compose network as `redis:6379`. Avoids clashing with a host-side Redis.
+
+  # SFU. Horizontally scalable behind Redis — add replicas for production.
+  livekit:
+    image: livekit/livekit-server:v1.12.0
+    restart: unless-stopped
+    command: --config /etc/livekit.yaml
+    depends_on:
+      - redis
+    ports:
+      - "7880:7880"                       # HTTP API + WebSocket signaling
+      - "7881:7881"                       # ICE/TCP fallback
+      - "50000-50019:50000-50019/udp"     # ICE/UDP media (widen for prod)
+    volumes:
+      - ./deployments/livekit.yaml:/etc/livekit.yaml:ro
+
+  # Recording worker. Renders rooms via headless Chrome + GStreamer.
+  # Scale by running more replicas — each picks up jobs from Redis.
+  egress:
+    image: livekit/egress:latest
+    restart: unless-stopped
+    depends_on:
+      - redis
+      - livekit
+    environment:
+      EGRESS_CONFIG_FILE: /etc/egress.yaml
+    volumes:
+      - ./deployments/egress.yaml:/etc/egress.yaml:ro
+    cap_add:
+      - SYS_ADMIN                         # required by the Chrome sandbox
+
+volumes:
+  pgdata:

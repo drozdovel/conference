@@ -1,0 +1,80 @@
+import type { Transcript } from '@/lib/types'
+import { formatClock } from '@/lib/utils'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Spinner } from '@/components/ui/spinner'
+
+const TRANSCRIPT_VARIANT: Record<
+  Transcript['status'],
+  'default' | 'success' | 'destructive' | 'secondary'
+> = {
+  pending: 'secondary',
+  processing: 'default',
+  complete: 'success',
+  failed: 'destructive',
+}
+
+interface Props {
+  transcript?: Transcript
+  transcribing: boolean
+  onTranscribe: () => void
+}
+
+/** SessionTranscript renders a meeting's speaker-attributed, time-aligned
+ *  transcript and offers to (re-)run transcription. */
+export function SessionTranscript({ transcript, transcribing, onTranscribe }: Props) {
+  const processing =
+    transcript?.status === 'pending' || transcript?.status === 'processing'
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          {transcript ? (
+            <Badge variant={TRANSCRIPT_VARIANT[transcript.status]}>{transcript.status}</Badge>
+          ) : (
+            <span className="text-sm text-muted-foreground">Not transcribed yet</span>
+          )}
+          {processing ? <Spinner className="text-muted-foreground" /> : null}
+          {transcript?.model ? (
+            <span className="text-xs text-muted-foreground">{transcript.model}</span>
+          ) : null}
+        </div>
+        <Button size="sm" variant="outline" disabled={transcribing} onClick={onTranscribe}>
+          {transcribing ? <Spinner /> : null}
+          {transcript ? 'Re-transcribe' : 'Transcribe'}
+        </Button>
+      </div>
+
+      {transcript?.error ? (
+        <p className="text-xs text-destructive">{transcript.error}</p>
+      ) : null}
+
+      {!transcript ? (
+        <p className="text-sm text-muted-foreground">
+          Transcription splits each participant's audio and aligns it on one timeline.
+        </p>
+      ) : transcript.segments.length === 0 ? (
+        <p className="text-sm text-muted-foreground">
+          {processing ? 'Transcription in progress…' : 'No speech was detected in this meeting.'}
+        </p>
+      ) : (
+        <ul className="flex flex-col gap-3">
+          {transcript.segments.map((seg) => (
+            <li key={seg.id} className="flex gap-3 text-sm">
+              <span className="shrink-0 pt-0.5 font-mono text-xs tabular-nums text-muted-foreground">
+                {formatClock(seg.startMs)}
+              </span>
+              <div className="min-w-0">
+                <span className="text-xs font-medium text-foreground">
+                  {seg.name || seg.identity || 'Unknown'}
+                </span>
+                <p className="break-words text-foreground">{seg.text}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}

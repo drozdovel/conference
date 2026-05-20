@@ -1,0 +1,20 @@
+# binaries
+/bin/
+server
+conference
+
+# env / secrets
+.env
+.env.local
+deployments/livekit.local.yaml
+deployments/egress.local.yaml
+
+# node
+web/node_modules/
+web/dist/
+web/.vite/
+
+# misc
+*.log
+.DS_Store
+pgdata/

@@ -1,0 +1,18 @@
+# LiveKit Egress (recording) configuration for local development.
+# S3 credentials are NOT set here — the backend supplies per-request S3 output
+# in every egress request, so recording targets stay in one place (.env).
+redis:
+  address: redis:6379
+
+# Must match deployments/livekit.yaml `keys:` and .env.
+api_key: APIconfdevkey
+api_secret: confdevsecret_change_in_production_0123456789ab
+
+# Egress connects to the SFU over the internal Docker network.
+ws_url: ws://livekit:7880
+insecure: true
+
+# Egress reads its log level from `logging.level` (a bare top-level
+# `log_level:` is ignored). Use `debug` when diagnosing recording starts.
+logging:
+  level: info

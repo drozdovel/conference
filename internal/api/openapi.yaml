@@ -1,0 +1,1501 @@
+openapi: 3.1.0
+info:
+  title: Conference API
+  version: 1.0.0
+  description: |
+    Self-hosted video conferencing on LiveKit. The API is multi-tenant: every
+    user belongs to a company, and every authenticated request is scoped to
+    that company.
+
+    ## Authentication
+
+    Authenticated endpoints expect a `Bearer` credential in the `Authorization`
+    header. The credential is one of:
+
+    - **Session JWT** — short-lived (12h), returned by `/auth/register` and
+      `/auth/login`. Used by the web app.
+    - **API token** — long-lived, revocable and company-scoped, with the fixed
+      prefix `cft_`. Minted at `POST /admin/api-tokens` (admin only) for
+      programmatic access such as the MCP server. The secret is shown once, at
+      creation, and is never recoverable afterwards.
+
+    Both kinds of credential carry a company and a role, so the same
+    authorization rules apply to each. Admin-only endpoints reject a `member`
+    credential with `403`.
+servers:
+  - url: /api/v1
+    description: Versioned API root
+
+tags:
+  - name: Auth
+    description: Registration, login and the current session.
+  - name: Company
+    description: The caller's company (tenant).
+  - name: Team
+    description: Users within the company.
+  - name: API tokens
+    description: Long-lived programmatic credentials.
+  - name: Rooms
+    description: Conference and permanent rooms.
+  - name: Room control
+    description: Live participant and join-token operations.
+  - name: Recordings
+    description: Recording sessions and downloadable files.
+  - name: Sessions
+    description: Past meeting sessions, with their chat and transcripts.
+  - name: Public
+    description: Unauthenticated endpoints used by the in-browser join flow.
+  - name: Webhooks
+    description: Inbound callbacks from LiveKit.
+
+security:
+  - bearerAuth: []
+
+paths:
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a company
+      description: Creates a new company together with its first user, who becomes the company admin, and returns a session for that user.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '200':
+          description: Company and admin created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in
+      description: Verifies an email/password pair and returns a session.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: Authenticated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Current account
+      description: Returns the user and company of the live session.
+      responses:
+        '200':
+          description: The signed-in account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /rooms/{slug}:
+    get:
+      tags: [Public]
+      summary: Public room info
+      description: Non-sensitive room info for the pre-join screen. Not company-scoped — slugs are globally unique.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Slug'
+      responses:
+        '200':
+          description: The room.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicRoom'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /rooms/{slug}/join:
+    post:
+      tags: [Public]
+      summary: Join a room
+      description: Issues a guest LiveKit token for a public room join.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Slug'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinRequest'
+      responses:
+        '200':
+          description: Join credentials.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JoinResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /rooms/{slug}/messages:
+    get:
+      tags: [Public]
+      summary: List live chat
+      description: Returns the chat of a room's live meeting session, or an empty list when no meeting is in progress.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Slug'
+      responses:
+        '200':
+          description: Chat messages.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ChatMessage'
+    post:
+      tags: [Public]
+      summary: Post a chat message
+      description: Persists an in-room chat message in the room's live meeting session.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/Slug'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatMessageRequest'
+      responses:
+        '201':
+          description: Message stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ChatMessage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /livekit/webhook:
+    post:
+      tags: [Webhooks]
+      summary: LiveKit webhook
+      description: Inbound LiveKit event callback (track/egress/room lifecycle). Authenticated by the LiveKit request signature, not by a session credential.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/webhook+json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Event accepted.
+
+  /admin/company:
+    get:
+      tags: [Company]
+      summary: Get company
+      responses:
+        '200':
+          description: The caller's company.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Company'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    patch:
+      tags: [Company]
+      summary: Rename company
+      description: Admin only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCompanyRequest'
+      responses:
+        '200':
+          description: The updated company.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Company'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/users:
+    get:
+      tags: [Team]
+      summary: List users
+      responses:
+        '200':
+          description: Every user in the company.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/User'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Team]
+      summary: Add a user
+      description: Admin only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+      responses:
+        '201':
+          description: The created user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /admin/users/{id}:
+    patch:
+      tags: [Team]
+      summary: Update a user
+      description: Applies a partial update to a team member. Admin only. The company's last admin cannot be demoted.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateUserRequest'
+      responses:
+        '200':
+          description: The updated user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    delete:
+      tags: [Team]
+      summary: Remove a user
+      description: Admin only. The caller cannot delete their own account, and the company's last admin cannot be removed.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The user was removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /admin/api-tokens:
+    get:
+      tags: [API tokens]
+      summary: List API tokens
+      description: Admin only. Secrets are never returned — only the display prefix and usage metadata.
+      responses:
+        '200':
+          description: The company's API tokens, newest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ApiToken'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [API tokens]
+      summary: Mint an API token
+      description: |
+        Admin only. Creates a long-lived bearer credential. The plaintext
+        secret is returned exactly once, in the response — it is never stored
+        and cannot be recovered afterwards.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTokenRequest'
+      responses:
+        '201':
+          description: The token metadata plus its one-time secret.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MintedToken'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/api-tokens/{id}:
+    delete:
+      tags: [API tokens]
+      summary: Revoke an API token
+      description: Admin only. Revoking is permanent and idempotent.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The revoked token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiToken'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/rooms:
+    get:
+      tags: [Rooms]
+      summary: List rooms
+      responses:
+        '200':
+          description: Every room in the company.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Room'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    post:
+      tags: [Rooms]
+      summary: Create a room
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRoomRequest'
+      responses:
+        '201':
+          description: The created room.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Room'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /admin/rooms/{id}:
+    get:
+      tags: [Rooms]
+      summary: Get a room
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The room.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Room'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      tags: [Rooms]
+      summary: Update a room
+      description: Applies a partial update; a null field is left unchanged.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateRoomRequest'
+      responses:
+        '200':
+          description: The updated room.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Room'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Rooms]
+      summary: Archive a room
+      description: Soft-deletes a room — it stays in the database but is no longer joinable.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The archived room.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Room'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/rooms/{id}/reactivate:
+    post:
+      tags: [Rooms]
+      summary: Reactivate a room
+      description: Restores an archived room to active, making it joinable again.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The reactivated room.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Room'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/rooms/{id}/host-token:
+    post:
+      tags: [Room control]
+      summary: Issue a host token
+      description: Issues a LiveKit token with room-admin privileges for the caller to join as host.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JoinRequest'
+      responses:
+        '200':
+          description: Host join credentials.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JoinResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/rooms/{id}/participants:
+    get:
+      tags: [Room control]
+      summary: List live participants
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The participants currently connected to the room.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Participant'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
+  /admin/rooms/{id}/participants/{identity}/mute:
+    post:
+      tags: [Room control]
+      summary: Mute a participant
+      description: Server-mutes a participant's audio tracks.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Identity'
+      responses:
+        '200':
+          description: The participant was muted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
+  /admin/rooms/{id}/participants/{identity}/remove:
+    post:
+      tags: [Room control]
+      summary: Remove a participant
+      description: Disconnects a participant from the room.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - $ref: '#/components/parameters/Identity'
+      responses:
+        '200':
+          description: The participant was removed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
+  /admin/rooms/{id}/recording/start:
+    post:
+      tags: [Recordings]
+      summary: Start recording
+      description: Starts the composite video and per-participant audio egresses for a live room.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '201':
+          description: The recording session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordingSession'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
+  /admin/rooms/{id}/recording/stop:
+    post:
+      tags: [Recordings]
+      summary: Stop recording
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The stopped recording session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordingSession'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+
+  /admin/rooms/{id}/recording/active:
+    get:
+      tags: [Recordings]
+      summary: Active recording
+      description: Returns the running recording session for a room, or 204 when none is active.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The active recording session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordingSession'
+        '204':
+          description: No active recording.
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/rooms/{id}/recordings:
+    get:
+      tags: [Recordings]
+      summary: List recordings
+      description: Lists every recording session for a room.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The room's recording sessions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/RecordingSession'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/recordings/{fileId}/url:
+    get:
+      tags: [Recordings]
+      summary: Presign a recording file
+      description: Returns a short-lived, presigned download URL for a finalized recording file.
+      parameters:
+        - name: fileId
+          in: path
+          required: true
+          description: Recording file id.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The presigned URL and its expiry.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordingURL'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+
+  /admin/sessions:
+    get:
+      tags: [Sessions]
+      summary: Search meeting sessions
+      description: |
+        Lists meeting sessions across all of the caller company's rooms,
+        narrowed by an optional room, status and started-at range, and
+        paginated with limit/offset.
+      parameters:
+        - name: from
+          in: query
+          description: Only sessions started at or after this RFC3339 timestamp.
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Only sessions started at or before this RFC3339 timestamp.
+          schema:
+            type: string
+            format: date-time
+        - name: roomId
+          in: query
+          description: Restrict to a single room.
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          description: Restrict to live or ended sessions.
+          schema:
+            type: string
+            enum: [live, ended]
+        - name: limit
+          in: query
+          description: Page size (default 50, max 200).
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 200
+        - name: offset
+          in: query
+          description: Number of sessions to skip.
+          schema:
+            type: integer
+            default: 0
+            minimum: 0
+      responses:
+        '200':
+          description: A page of matching sessions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionPage'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /admin/rooms/{id}/sessions:
+    get:
+      tags: [Sessions]
+      summary: List a room's sessions
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200':
+          description: The room's meeting sessions, newest first.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SessionSummary'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/sessions/{sessionId}:
+    get:
+      tags: [Sessions]
+      summary: Get a session
+      description: Returns one meeting session with its recordings, chat and (when available) transcript.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          description: Meeting session id.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The session detail.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /admin/sessions/{sessionId}/transcribe:
+    post:
+      tags: [Sessions]
+      summary: Transcribe a session
+      description: Kicks off (or re-runs) transcription for a meeting session in the background.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          description: Meeting session id.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '202':
+          description: Transcription started.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: A session JWT or a long-lived API token (prefix `cft_`).
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      description: Resource id.
+      schema:
+        type: string
+        format: uuid
+    Slug:
+      name: slug
+      in: path
+      required: true
+      description: A room's globally unique URL slug.
+      schema:
+        type: string
+    Identity:
+      name: identity
+      in: path
+      required: true
+      description: A live participant's LiveKit identity.
+      schema:
+        type: string
+
+  responses:
+    BadRequest:
+      description: The request payload was rejected.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing, invalid or expired credentials.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: The credential lacks the required role.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: The resource does not exist or is not visible to the caller.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: The request conflicts with the current state.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotImplemented:
+      description: An optional capability (recording or transcription) is not configured.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    BadGateway:
+      description: The upstream media server could not be reached.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: A human-readable error message; never leaks server internals.
+
+    Message:
+      type: object
+      required: [message]
+      properties:
+        message:
+          type: string
+
+    Company:
+      type: object
+      required: [id, name, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    Role:
+      type: string
+      enum: [admin, member]
+      description: A principal's permission level within their company.
+
+    User:
+      type: object
+      required: [id, companyId, email, name, role, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        name:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    AuthResponse:
+      type: object
+      required: [token, expiresAt, user, company]
+      properties:
+        token:
+          type: string
+          description: A session JWT to send as the Bearer credential.
+        expiresAt:
+          type: string
+          format: date-time
+        user:
+          $ref: '#/components/schemas/User'
+        company:
+          $ref: '#/components/schemas/Company'
+
+    Account:
+      type: object
+      required: [user, company]
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        company:
+          $ref: '#/components/schemas/Company'
+
+    Room:
+      type: object
+      required: [id, slug, name, description, type, status, maxParticipants, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        slug:
+          type: string
+          description: Globally unique; used as the LiveKit room name and the S3 key prefix for recordings.
+        name:
+          type: string
+        description:
+          type: string
+        type:
+          type: string
+          enum: [conference, permanent]
+        status:
+          type: string
+          enum: [active, archived]
+        companyId:
+          type: string
+          format: uuid
+        ownerId:
+          type: string
+          format: uuid
+        scheduledAt:
+          type: string
+          format: date-time
+        maxParticipants:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    PublicRoom:
+      type: object
+      required: [slug, name, description, type]
+      properties:
+        slug:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        type:
+          type: string
+          enum: [conference, permanent]
+
+    JoinResponse:
+      type: object
+      required: [token, wsUrl, roomName, roomTitle, identity, displayName, isHost]
+      properties:
+        token:
+          type: string
+          description: A LiveKit access token.
+        wsUrl:
+          type: string
+          description: The LiveKit WebSocket URL to connect to.
+        roomName:
+          type: string
+        roomTitle:
+          type: string
+        identity:
+          type: string
+        displayName:
+          type: string
+        isHost:
+          type: boolean
+
+    Participant:
+      type: object
+      required: [identity, name, sid, isHost, joinedAt, hasAudio, audioMuted, hasVideo]
+      properties:
+        identity:
+          type: string
+        name:
+          type: string
+        sid:
+          type: string
+        isHost:
+          type: boolean
+        joinedAt:
+          type: integer
+          format: int64
+          description: Unix timestamp (seconds).
+        hasAudio:
+          type: boolean
+        audioMuted:
+          type: boolean
+        hasVideo:
+          type: boolean
+
+    ApiToken:
+      type: object
+      description: An API token's metadata. The secret is never included.
+      required: [id, companyId, name, prefix, role, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        companyId:
+          type: string
+          format: uuid
+        createdBy:
+          type: string
+          format: uuid
+          description: The user who minted the token; absent if that user was deleted.
+        name:
+          type: string
+        prefix:
+          type: string
+          description: The leading characters of the secret, shown to identify a token.
+        role:
+          $ref: '#/components/schemas/Role'
+        lastUsedAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+          description: Absent when the token never expires.
+        revokedAt:
+          type: string
+          format: date-time
+          description: Present once the token has been revoked.
+        createdAt:
+          type: string
+          format: date-time
+
+    MintedToken:
+      type: object
+      required: [token, secret]
+      properties:
+        token:
+          $ref: '#/components/schemas/ApiToken'
+        secret:
+          type: string
+          description: The plaintext bearer secret. Shown once, here, and never recoverable afterwards.
+
+    Session:
+      type: object
+      required: [id, roomId, livekitRoom, status, startedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        roomId:
+          type: string
+          format: uuid
+        livekitRoom:
+          type: string
+        status:
+          type: string
+          enum: [live, ended]
+        startedAt:
+          type: string
+          format: date-time
+        endedAt:
+          type: string
+          format: date-time
+
+    SessionSummary:
+      type: object
+      description: A session enriched with aggregate counts.
+      required: [id, roomId, livekitRoom, status, startedAt, messageCount, recordingCount, transcriptStatus]
+      properties:
+        id:
+          type: string
+          format: uuid
+        roomId:
+          type: string
+          format: uuid
+        livekitRoom:
+          type: string
+        status:
+          type: string
+          enum: [live, ended]
+        startedAt:
+          type: string
+          format: date-time
+        endedAt:
+          type: string
+          format: date-time
+        roomName:
+          type: string
+          description: Populated by the company-wide listing.
+        roomSlug:
+          type: string
+          description: Populated by the company-wide listing.
+        messageCount:
+          type: integer
+        recordingCount:
+          type: integer
+        transcriptStatus:
+          type: string
+          description: The transcript's status, or an empty string when none exists.
+
+    SessionPage:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/SessionSummary'
+        total:
+          type: integer
+          description: Total sessions matching the filter, ignoring limit/offset.
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+    SessionDetail:
+      type: object
+      required: [session, recordings, chat]
+      properties:
+        session:
+          $ref: '#/components/schemas/Session'
+        recordings:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecordingSession'
+        chat:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChatMessage'
+        transcript:
+          $ref: '#/components/schemas/Transcript'
+
+    ChatMessage:
+      type: object
+      required: [id, roomSessionId, identity, name, body, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        roomSessionId:
+          type: string
+          format: uuid
+        identity:
+          type: string
+        name:
+          type: string
+        body:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+
+    RecordingSession:
+      type: object
+      required: [id, roomId, livekitRoom, status, startedBy, startedAt, files]
+      properties:
+        id:
+          type: string
+          format: uuid
+        roomId:
+          type: string
+          format: uuid
+        roomSessionId:
+          type: string
+          format: uuid
+        livekitRoom:
+          type: string
+        status:
+          type: string
+          enum: [active, completed, failed]
+        startedBy:
+          type: string
+        error:
+          type: string
+        startedAt:
+          type: string
+          format: date-time
+        endedAt:
+          type: string
+          format: date-time
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecordingFile'
+
+    RecordingFile:
+      type: object
+      required: [id, sessionId, egressId, kind, status, sizeBytes, durationMs, createdAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        sessionId:
+          type: string
+          format: uuid
+        egressId:
+          type: string
+        kind:
+          type: string
+          enum: [composite_video, participant_audio]
+        participantIdentity:
+          type: string
+        participantName:
+          type: string
+        trackSid:
+          type: string
+        status:
+          type: string
+          enum: [starting, active, complete, failed, aborted]
+        s3Key:
+          type: string
+        sizeBytes:
+          type: integer
+          format: int64
+        durationMs:
+          type: integer
+          format: int64
+        startedAt:
+          type: string
+          format: date-time
+        endedAt:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+
+    RecordingURL:
+      type: object
+      required: [url, expiresAt]
+      properties:
+        url:
+          type: string
+          description: A presigned, short-lived download URL.
+        expiresAt:
+          type: string
+          format: date-time
+
+    Transcript:
+      type: object
+      required: [id, roomSessionId, status, model, createdAt, updatedAt, segments]
+      properties:
+        id:
+          type: string
+          format: uuid
+        roomSessionId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [pending, processing, complete, failed]
+        model:
+          type: string
+        error:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        segments:
+          type: array
+          items:
+            $ref: '#/components/schemas/TranscriptSegment'
+
+    TranscriptSegment:
+      type: object
+      required: [id, transcriptId, identity, name, startMs, endMs, text]
+      properties:
+        id:
+          type: string
+          format: uuid
+        transcriptId:
+          type: string
+          format: uuid
+        identity:
+          type: string
+        name:
+          type: string
+        startMs:
+          type: integer
+          format: int64
+          description: Millisecond offset from the start of the meeting.
+        endMs:
+          type: integer
+          format: int64
+        text:
+          type: string
+
+    RegisterRequest:
+      type: object
+      required: [companyName, name, email, password]
+      properties:
+        companyName:
+          type: string
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 8
+          maxLength: 72
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+
+    UpdateCompanyRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+
+    CreateUserRequest:
+      type: object
+      required: [name, email, password]
+      properties:
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        password:
+          type: string
+          minLength: 8
+          maxLength: 72
+        role:
+          $ref: '#/components/schemas/Role'
+
+    UpdateUserRequest:
+      type: object
+      description: A partial update; an omitted field is left unchanged.
+      properties:
+        name:
+          type: string
+        role:
+          $ref: '#/components/schemas/Role'
+
+    CreateTokenRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: A human label for the token.
+          maxLength: 120
+        role:
+          allOf:
+            - $ref: '#/components/schemas/Role'
+          description: The token's permission level; defaults to admin.
+        expiresInDays:
+          type: integer
+          description: Days until the token expires; 0 (or omitted) means it never expires.
+          minimum: 0
+          maximum: 3650
+
+    CreateRoomRequest:
+      type: object
+      required: [name, type]
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        type:
+          type: string
+          enum: [conference, permanent]
+        scheduledAt:
+          type: string
+          format: date-time
+        maxParticipants:
+          type: integer
+          description: Defaults to 50 when omitted or zero.
+
+    UpdateRoomRequest:
+      type: object
+      description: A partial update; an omitted field is left unchanged.
+      properties:
+        name:
+          type: string
+        description:
+          type: string
+        scheduledAt:
+          type: string
+          format: date-time
+        maxParticipants:
+          type: integer
+
+    JoinRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          description: The participant's display name.
+
+    ChatMessageRequest:
+      type: object
+      required: [identity, body]
+      properties:
+        identity:
+          type: string
+        name:
+          type: string
+        body:
+          type: string

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "conference": {
+      "command": "./bin/mcp",
+      "env": {
+        "CONFERENCE_API_URL": "http://localhost:8080",
+        "CONFERENCE_API_TOKEN": "${CONFERENCE_API_TOKEN}"
+      }
+    }
+  }
+}

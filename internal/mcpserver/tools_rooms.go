@@ -1,4 +1,4 @@
-package main
+package mcpserver
 
 import (
 	"context"
@@ -13,11 +13,10 @@ type roomIDArgs struct {
 	RoomID string `json:"roomId" jsonschema:"the room's UUID"`
 }
 
-// createRoomArgs creates a conference or permanent room.
+// createRoomArgs creates a room.
 type createRoomArgs struct {
 	Name            string `json:"name" jsonschema:"the room's display name"`
 	Description     string `json:"description,omitempty" jsonschema:"optional room description"`
-	Type            string `json:"type" jsonschema:"room type: conference (scheduled) or permanent"`
 	ScheduledAt     string `json:"scheduledAt,omitempty" jsonschema:"optional scheduled start as an RFC3339 timestamp, e.g. 2026-06-01T15:00:00Z"`
 	MaxParticipants int    `json:"maxParticipants,omitempty" jsonschema:"optional participant cap, 1-500 (default 50)"`
 }
@@ -51,7 +50,7 @@ func registerRoomTools(s *mcp.Server, c *Client) {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "conference_rooms_create",
-		Description: "Create a conference or permanent room.",
+		Description: "Create a room.",
 		Annotations: writes(),
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in createRoomArgs) (*mcp.CallToolResult, any, error) {
 		return reply(c.post(ctx, "/admin/rooms", in))

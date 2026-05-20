@@ -175,6 +175,17 @@ func (r *Repository) DeleteParticipantAudioFile(ctx context.Context, id uuid.UUI
 	return nil
 }
 
+// DeleteSession removes a recording session and, by cascade, its file rows. The
+// stored S3 objects are dropped separately by the service before this is
+// called — deleting the row first would lose the keys needed to find them.
+func (r *Repository) DeleteSession(ctx context.Context, id uuid.UUID) error {
+	if _, err := r.pool.Exec(ctx,
+		`DELETE FROM recording_sessions WHERE id = $1`, id); err != nil {
+		return fmt.Errorf("delete recording session: %w", err)
+	}
+	return nil
+}
+
 // ActiveTrackEgressTracks returns the set of track SIDs already being recorded
 // for a session — used to avoid starting a duplicate egress for a track.
 func (r *Repository) ActiveTrackEgressTracks(ctx context.Context, sessionID uuid.UUID) (map[string]bool, error) {
@@ -222,6 +233,31 @@ func (r *Repository) ApplyEgressUpdate(ctx context.Context, egressID string, u E
 		WHERE egress_id = $1`,
 		egressID, u.Status, u.S3Key, u.SizeBytes, u.DurationMS, u.StartedAt, u.EndedAt)
 	return err
+}
+
+// UnfinishedFilesBefore returns recording files still in a non-terminal egress
+// status that were created before the given instant. They are the candidates
+// for reconciliation against LiveKit when an egress_updated / egress_ended
+// webhook was missed while the server was unavailable.
+func (r *Repository) UnfinishedFilesBefore(ctx context.Context, before time.Time) ([]File, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT `+fileColumns+` FROM recording_files
+		WHERE status IN ('starting', 'active') AND created_at < $1
+		ORDER BY created_at`, before)
+	if err != nil {
+		return nil, fmt.Errorf("query unfinished files: %w", err)
+	}
+	defer rows.Close()
+
+	var out []File
+	for rows.Next() {
+		f, err := scanFile(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }
 
 func scanSession(row scanner) (Session, error) {

@@ -5,6 +5,7 @@ import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import type { SessionFilters, SessionPage, SessionSummary } from '@/lib/types'
 import { formatDateTime, formatDuration } from '@/lib/utils'
+import { MEETING_STATUS_LABELS, transcriptStatusLabel } from '@/lib/labels'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -34,13 +35,14 @@ interface Props {
 }
 
 interface FilterForm {
+  search: string
   from: string
   to: string
   minMinutes: string
   maxMinutes: string
 }
 
-const EMPTY_FORM: FilterForm = { from: '', to: '', minMinutes: '', maxMinutes: '' }
+const EMPTY_FORM: FilterForm = { search: '', from: '', to: '', minMinutes: '', maxMinutes: '' }
 
 /** sessionDurationMs measures a session's length, treating a still-live session
  *  as running up to now. */
@@ -61,6 +63,7 @@ export function SessionsTable({ roomId }: Props) {
 
   const filters = useMemo<SessionFilters>(() => {
     const out: SessionFilters = { limit: PAGE_SIZE, offset }
+    if (applied.search.trim()) out.search = applied.search.trim()
     if (applied.from) out.from = new Date(`${applied.from}T00:00:00`).toISOString()
     if (applied.to) out.to = new Date(`${applied.to}T23:59:59`).toISOString()
     const min = Number(applied.minMinutes)
@@ -75,7 +78,7 @@ export function SessionsTable({ roomId }: Props) {
     try {
       setPage(await api.listSessions(roomId, filters))
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to load sessions')
+      toast.error(err instanceof Error ? err.message : 'Не удалось загрузить встречи')
     } finally {
       setLoading(false)
     }
@@ -97,10 +100,17 @@ export function SessionsTable({ roomId }: Props) {
     setOffset(0)
   }
 
+  /** searchTag filters the list down to one tag, applied immediately. */
+  function searchTag(tag: string) {
+    setOffset(0)
+    setForm((f) => ({ ...f, search: tag }))
+    setApplied((a) => ({ ...a, search: tag }))
+  }
+
   const total = page?.total ?? 0
   const items = page?.items ?? []
   const hasFilters = Boolean(
-    applied.from || applied.to || applied.minMinutes || applied.maxMinutes,
+    applied.search.trim() || applied.from || applied.to || applied.minMinutes || applied.maxMinutes,
   )
   const from = total === 0 ? 0 : offset + 1
   const to = offset + items.length
@@ -110,7 +120,7 @@ export function SessionsTable({ roomId }: Props) {
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <History className="h-4 w-4" />
-          Sessions
+          Встречи
           {total > 0 ? (
             <span className="text-sm font-normal text-muted-foreground">({total})</span>
           ) : null}
@@ -118,7 +128,16 @@ export function SessionsTable({ roomId }: Props) {
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <form className="flex flex-wrap items-end gap-3" onSubmit={applyFilters}>
-          <Field label="From">
+          <Field label="Поиск">
+            <Input
+              type="search"
+              value={form.search}
+              onChange={(e) => setForm((f) => ({ ...f, search: e.target.value }))}
+              className="w-72"
+              placeholder="Название, тег, чат, расшифровка…"
+            />
+          </Field>
+          <Field label="С">
             <Input
               type="date"
               value={form.from}
@@ -126,7 +145,7 @@ export function SessionsTable({ roomId }: Props) {
               className="w-40"
             />
           </Field>
-          <Field label="To">
+          <Field label="По">
             <Input
               type="date"
               value={form.to}
@@ -134,7 +153,7 @@ export function SessionsTable({ roomId }: Props) {
               className="w-40"
             />
           </Field>
-          <Field label="Min (min)">
+          <Field label="Мин (мин)">
             <Input
               type="number"
               min={0}
@@ -144,7 +163,7 @@ export function SessionsTable({ roomId }: Props) {
               placeholder="0"
             />
           </Field>
-          <Field label="Max (min)">
+          <Field label="Макс (мин)">
             <Input
               type="number"
               min={0}
@@ -155,35 +174,36 @@ export function SessionsTable({ roomId }: Props) {
             />
           </Field>
           <Button type="submit" variant="secondary">
-            Apply
+            Применить
           </Button>
           {hasFilters ? (
             <Button type="button" variant="ghost" onClick={clearFilters}>
-              Clear
+              Сбросить
             </Button>
           ) : null}
         </form>
 
         {loading ? (
           <div className="flex items-center justify-center gap-2 py-10 text-sm text-muted-foreground">
-            <Spinner /> Loading sessions…
+            <Spinner /> Загрузка встреч…
           </div>
         ) : items.length === 0 ? (
           <p className="py-10 text-center text-sm text-muted-foreground">
             {hasFilters
-              ? 'No sessions match these filters.'
-              : 'No sessions yet. They appear once someone joins this room.'}
+              ? 'Нет встреч, подходящих под эти фильтры.'
+              : 'Встреч пока нет. Они появятся, как только кто-то присоединится к этой комнате.'}
           </p>
         ) : (
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Started</TableHead>
-                <TableHead>Duration</TableHead>
-                <TableHead>Chat</TableHead>
-                <TableHead>Recordings</TableHead>
-                <TableHead>Transcript</TableHead>
-                <TableHead>Status</TableHead>
+                <TableHead>Встреча</TableHead>
+                <TableHead>Начало</TableHead>
+                <TableHead>Длительность</TableHead>
+                <TableHead>Чат</TableHead>
+                <TableHead>Записи</TableHead>
+                <TableHead>Расшифровка</TableHead>
+                <TableHead>Статус</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -193,6 +213,32 @@ export function SessionsTable({ roomId }: Props) {
                   className="cursor-pointer"
                   onClick={() => navigate(`/rooms/${roomId}/sessions/${s.id}`)}
                 >
+                  <TableCell>
+                    <div className="flex flex-col gap-1">
+                      <span className={s.name ? 'font-medium' : 'text-muted-foreground'}>
+                        {s.name || 'Без названия'}
+                      </span>
+                      {s.tags.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {s.tags.map((tag) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              title={`Найти встречи с тегом «${tag}»`}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                searchTag(tag)
+                              }}
+                            >
+                              <Badge variant="outline" className="hover:text-foreground">
+                                {tag}
+                              </Badge>
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  </TableCell>
                   <TableCell>{formatDateTime(s.startedAt)}</TableCell>
                   <TableCell className="tabular-nums">
                     {formatDuration(sessionDurationMs(s))}
@@ -202,7 +248,7 @@ export function SessionsTable({ roomId }: Props) {
                   <TableCell>
                     {s.transcriptStatus ? (
                       <Badge variant={TRANSCRIPT_VARIANT[s.transcriptStatus] ?? 'secondary'}>
-                        {s.transcriptStatus}
+                        {transcriptStatusLabel(s.transcriptStatus)}
                       </Badge>
                     ) : (
                       <span className="text-xs text-muted-foreground">—</span>
@@ -210,7 +256,7 @@ export function SessionsTable({ roomId }: Props) {
                   </TableCell>
                   <TableCell>
                     <Badge variant={s.status === 'live' ? 'default' : 'secondary'}>
-                      {s.status}
+                      {MEETING_STATUS_LABELS[s.status]}
                     </Badge>
                   </TableCell>
                 </TableRow>
@@ -222,7 +268,7 @@ export function SessionsTable({ roomId }: Props) {
         {total > 0 ? (
           <div className="flex items-center justify-between gap-3">
             <p className="text-xs text-muted-foreground">
-              {from}–{to} of {total}
+              {from}–{to} из {total}
             </p>
             <div className="flex items-center gap-1.5">
               <Button
@@ -232,7 +278,7 @@ export function SessionsTable({ roomId }: Props) {
                 onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
-                Prev
+                Назад
               </Button>
               <Button
                 variant="outline"
@@ -240,7 +286,7 @@ export function SessionsTable({ roomId }: Props) {
                 disabled={offset + PAGE_SIZE >= total || loading}
                 onClick={() => setOffset((o) => o + PAGE_SIZE)}
               >
-                Next
+                Вперёд
                 <ChevronRight className="h-3.5 w-3.5" />
               </Button>
             </div>

@@ -1,5 +1,6 @@
 import type { Transcript } from '@/lib/types'
 import { formatClock } from '@/lib/utils'
+import { TRANSCRIPT_STATUS_LABELS } from '@/lib/labels'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
@@ -31,9 +32,11 @@ export function SessionTranscript({ transcript, transcribing, onTranscribe }: Pr
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           {transcript ? (
-            <Badge variant={TRANSCRIPT_VARIANT[transcript.status]}>{transcript.status}</Badge>
+            <Badge variant={TRANSCRIPT_VARIANT[transcript.status]}>
+              {TRANSCRIPT_STATUS_LABELS[transcript.status]}
+            </Badge>
           ) : (
-            <span className="text-sm text-muted-foreground">Not transcribed yet</span>
+            <span className="text-sm text-muted-foreground">Ещё не расшифровано</span>
           )}
           {processing ? <Spinner className="text-muted-foreground" /> : null}
           {transcript?.model ? (
@@ -42,7 +45,7 @@ export function SessionTranscript({ transcript, transcribing, onTranscribe }: Pr
         </div>
         <Button size="sm" variant="outline" disabled={transcribing} onClick={onTranscribe}>
           {transcribing ? <Spinner /> : null}
-          {transcript ? 'Re-transcribe' : 'Transcribe'}
+          {transcript ? 'Расшифровать заново' : 'Расшифровать'}
         </Button>
       </div>
 
@@ -52,11 +55,11 @@ export function SessionTranscript({ transcript, transcribing, onTranscribe }: Pr
 
       {!transcript ? (
         <p className="text-sm text-muted-foreground">
-          Transcription splits each participant's audio and aligns it on one timeline.
+          Расшифровка разделяет аудио каждого участника и выстраивает его на единой шкале времени.
         </p>
       ) : transcript.segments.length === 0 ? (
         <p className="text-sm text-muted-foreground">
-          {processing ? 'Transcription in progress…' : 'No speech was detected in this meeting.'}
+          {processing ? 'Идёт расшифровка…' : 'В этой встрече не обнаружено речи.'}
         </p>
       ) : (
         <ul className="flex flex-col gap-3">
@@ -67,7 +70,7 @@ export function SessionTranscript({ transcript, transcribing, onTranscribe }: Pr
               </span>
               <div className="min-w-0">
                 <span className="text-xs font-medium text-foreground">
-                  {seg.name || seg.identity || 'Unknown'}
+                  {seg.name || seg.identity || 'Неизвестно'}
                 </span>
                 <p className="break-words text-foreground">{seg.text}</p>
               </div>

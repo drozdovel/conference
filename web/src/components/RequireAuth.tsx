@@ -7,7 +7,7 @@ export function RequireAuth() {
   const { status } = useSession()
 
   if (status === 'loading') {
-    return <PageSpinner label="Loading…" />
+    return <PageSpinner label="Загрузка…" />
   }
   if (status === 'anon') {
     return <Navigate to="/login" replace />

@@ -91,7 +91,6 @@ export interface CreateTokenInput {
 
 // --- rooms ---
 
-export type RoomType = 'conference' | 'permanent'
 export type RoomStatus = 'active' | 'archived'
 
 export interface Room {
@@ -99,7 +98,6 @@ export interface Room {
   slug: string
   name: string
   description: string
-  type: RoomType
   status: RoomStatus
   /** password is plaintext so the host can view and share it; it is only ever
    *  returned on the authenticated room endpoints, never the public one. */
@@ -115,7 +113,6 @@ export interface PublicRoom {
   slug: string
   name: string
   description: string
-  type: RoomType
   requiresPassword: boolean
   waitingRoom: boolean
 }
@@ -127,7 +124,13 @@ export interface JoinResponse {
   roomTitle: string
   identity: string
   displayName: string
+  chatToken: string
   isHost: boolean
+  /** roomId and hostToken are present only for a host. hostToken is a
+   *  room-scoped credential that authorizes the /host control API — it lets
+   *  a password-host (who has no company session) run host controls. */
+  roomId?: string
+  hostToken?: string
 }
 
 /** JoinResult is the outcome of a public join attempt: the guest is either
@@ -185,7 +188,7 @@ export interface RecordingFile {
 export interface RecordingSession {
   id: string
   roomId: string
-  livekitRoom: string
+  mediaRoom: string
   status: SessionStatus
   startedBy: string
   error?: string
@@ -197,7 +200,6 @@ export interface RecordingSession {
 export interface CreateRoomInput {
   name: string
   description: string
-  type: RoomType
   maxParticipants: number
 }
 
@@ -216,14 +218,24 @@ export interface UpdateRoomInput {
 
 export type MeetingStatus = 'live' | 'ended'
 
-/** MeetingSession is one occupied lifetime of a room. */
+/** MeetingSession is one occupied lifetime of a room. name and tags are an
+ *  optional label set by a host or admin to mark and later find the meeting. */
 export interface MeetingSession {
   id: string
   roomId: string
-  livekitRoom: string
+  mediaRoom: string
+  name: string
+  tags: string[]
   status: MeetingStatus
   startedAt: string
   endedAt?: string
+}
+
+/** UpdateSessionInput is a partial update of a session's label; an omitted
+ *  field is left unchanged. */
+export interface UpdateSessionInput {
+  name?: string
+  tags?: string[]
 }
 
 /** SessionSummary is a MeetingSession enriched with counts for the list view.
@@ -245,11 +257,12 @@ export interface SessionPage {
 }
 
 /** SessionFilters narrows and paginates a session listing. The duration bounds
- *  are in seconds. */
+ *  are in seconds; search matches a session's name, tags, chat and transcript. */
 export interface SessionFilters {
   from?: string
   to?: string
   status?: MeetingStatus
+  search?: string
   minDuration?: number
   maxDuration?: number
   limit?: number

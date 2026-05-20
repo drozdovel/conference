@@ -1,48 +1,9 @@
-import { useEffect, useState } from 'react'
 import { VideoTrack, isTrackReference } from '@livekit/components-react'
 import type { TrackReferenceOrPlaceholder } from '@livekit/components-react'
-import { ParticipantEvent, Track } from 'livekit-client'
-import type { Participant } from 'livekit-client'
+import { Track } from 'livekit-client'
 import { MicOff, MonitorUp } from 'lucide-react'
 import { cn } from '@/lib/utils'
-
-interface ParticipantFlags {
-  micEnabled: boolean
-  speaking: boolean
-}
-
-/** useParticipantFlags subscribes to mute/speaking changes for one participant. */
-function useParticipantFlags(participant: Participant): ParticipantFlags {
-  const [flags, setFlags] = useState<ParticipantFlags>({
-    micEnabled: participant.isMicrophoneEnabled,
-    speaking: participant.isSpeaking,
-  })
-
-  useEffect(() => {
-    const sync = () =>
-      setFlags({
-        micEnabled: participant.isMicrophoneEnabled,
-        speaking: participant.isSpeaking,
-      })
-    sync()
-    participant
-      .on(ParticipantEvent.TrackMuted, sync)
-      .on(ParticipantEvent.TrackUnmuted, sync)
-      .on(ParticipantEvent.TrackPublished, sync)
-      .on(ParticipantEvent.TrackUnpublished, sync)
-      .on(ParticipantEvent.IsSpeakingChanged, sync)
-    return () => {
-      participant
-        .off(ParticipantEvent.TrackMuted, sync)
-        .off(ParticipantEvent.TrackUnmuted, sync)
-        .off(ParticipantEvent.TrackPublished, sync)
-        .off(ParticipantEvent.TrackUnpublished, sync)
-        .off(ParticipantEvent.IsSpeakingChanged, sync)
-    }
-  }, [participant])
-
-  return flags
-}
+import { useParticipantFlags } from '@/components/room/useParticipantFlags'
 
 function initials(name: string): string {
   const parts = name.trim().split(/\s+/).filter(Boolean)
@@ -63,7 +24,7 @@ export function VideoTile({ trackRef }: { trackRef: TrackReferenceOrPlaceholder 
   return (
     <div
       className={cn(
-        'relative flex aspect-video items-center justify-center overflow-hidden rounded-xl border bg-secondary',
+        'relative flex h-full w-full min-h-0 min-w-0 items-center justify-center overflow-hidden rounded-xl border bg-secondary',
         speaking && !isScreenShare ? 'border-primary' : 'border-border',
       )}
     >
@@ -87,8 +48,8 @@ export function VideoTile({ trackRef }: { trackRef: TrackReferenceOrPlaceholder 
         {!isScreenShare && !micEnabled ? <MicOff className="h-3 w-3 text-destructive" /> : null}
         <span className="max-w-[12rem] truncate">
           {name}
-          {isLocal ? ' (you)' : ''}
-          {isScreenShare ? ' — screen' : ''}
+          {isLocal ? ' (вы)' : ''}
+          {isScreenShare ? ' — экран' : ''}
         </span>
       </div>
     </div>

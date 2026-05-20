@@ -1,4 +1,4 @@
-package main
+package mcpserver
 
 import "github.com/modelcontextprotocol/go-sdk/mcp"
 

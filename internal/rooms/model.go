@@ -1,4 +1,4 @@
-// Package rooms owns conference / permanent room metadata.
+// Package rooms owns room metadata.
 package rooms
 
 import (
@@ -11,17 +11,6 @@ import (
 // ErrNotFound is returned when a room lookup matches no row.
 var ErrNotFound = errors.New("room not found")
 
-// Type distinguishes a one-off conference from an always-on permanent room.
-type Type string
-
-const (
-	TypeConference Type = "conference"
-	TypePermanent  Type = "permanent"
-)
-
-// Valid reports whether t is a recognised room type.
-func (t Type) Valid() bool { return t == TypeConference || t == TypePermanent }
-
 // Status is the lifecycle state of a room row.
 type Status string
 
@@ -30,9 +19,9 @@ const (
 	StatusArchived Status = "archived"
 )
 
-// Room is a conference or permanent room as stored in the database. The DB row
-// is the source of truth; the LiveKit room (named by Slug) is ephemeral and is
-// auto-created whenever a participant joins.
+// Room is a meeting room as stored in the database. The DB row is the source
+// of truth; the LiveKit room (named by Slug) is ephemeral and is auto-created
+// whenever a participant joins.
 //
 // CompanyID and OwnerID are pointers because rooms created before multi-tenancy
 // have neither; every room created through the API carries both.
@@ -45,7 +34,6 @@ type Room struct {
 	Slug            string     `json:"slug"`
 	Name            string     `json:"name"`
 	Description     string     `json:"description"`
-	Type            Type       `json:"type"`
 	Status          Status     `json:"status"`
 	Password        string     `json:"password"`
 	WaitingRoom     bool       `json:"waitingRoom"`
@@ -66,7 +54,6 @@ type CreateInput struct {
 	Slug            string
 	Name            string
 	Description     string
-	Type            Type
 	Password        string
 	WaitingRoom     bool
 	ScheduledAt     *time.Time

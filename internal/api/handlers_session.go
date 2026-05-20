@@ -21,11 +21,12 @@ type sessionDetailResponse struct {
 	Transcript *transcription.Transcript `json:"transcript,omitempty"`
 }
 
-// parseSessionFilter parses the status, started-at range, duration range and
-// pagination query parameters shared by the room-scoped and company-wide
-// session listings. RoomID is left unset for the caller to fill in. Duration
-// query parameters are given in seconds and converted to milliseconds. On a
-// malformed value it writes a 400 response and returns ok=false.
+// parseSessionFilter parses the status, free-text search, started-at range,
+// duration range and pagination query parameters shared by the room-scoped and
+// company-wide session listings. RoomID is left unset for the caller to fill
+// in. Duration query parameters are given in seconds and converted to
+// milliseconds. On a malformed value it writes a 400 response and returns
+// ok=false.
 func (s *Server) parseSessionFilter(w http.ResponseWriter, r *http.Request) (session.Filter, bool) {
 	from, ok := queryTime(w, r, "from")
 	if !ok {
@@ -64,6 +65,7 @@ func (s *Server) parseSessionFilter(w http.ResponseWriter, r *http.Request) (ses
 
 	return session.Filter{
 		Status:        status,
+		Search:        queryOptionalString(r, "search"),
 		From:          from,
 		To:            to,
 		MinDurationMS: secondsToMillisPtr(minDurationSec),
@@ -192,6 +194,141 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+// handleUpdateSession sets a meeting session's label — its name and tags —
+// addressed by session id and scoped to the caller's company.
+func (s *Server) handleUpdateSession(w http.ResponseWriter, r *http.Request) {
+	id, ok := uuidParam(w, r, "sessionId")
+	if !ok {
+		return
+	}
+
+	sess, err := s.sessions.ByID(r.Context(), id)
+	if errors.Is(err, session.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	if err != nil {
+		s.log.Error("get session", "err", err, "session", id)
+		writeError(w, http.StatusInternalServerError, "could not load session")
+		return
+	}
+	if !s.ensureRoomInCompany(w, r, sess.RoomID, "session not found") {
+		return
+	}
+
+	var req updateSessionRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	updated, err := s.sessions.UpdateMeta(r.Context(), id, req.Name, req.Tags)
+	if errors.Is(err, session.ErrValidation) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err != nil {
+		s.log.Error("update session", "err", err, "session", id)
+		writeError(w, http.StatusInternalServerError, "could not update session")
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+// handleDeleteSession permanently removes a meeting session and everything it
+// produced. Its chat, transcript and participants cascade away in the database;
+// its recordings — including the stored video and audio objects — are purged
+// first, while the link needed to find them still exists. A meeting still in
+// progress cannot be deleted.
+func (s *Server) handleDeleteSession(w http.ResponseWriter, r *http.Request) {
+	id, ok := uuidParam(w, r, "sessionId")
+	if !ok {
+		return
+	}
+
+	sess, err := s.sessions.ByID(r.Context(), id)
+	if errors.Is(err, session.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	if err != nil {
+		s.log.Error("get session", "err", err, "session", id)
+		writeError(w, http.StatusInternalServerError, "could not load session")
+		return
+	}
+	if !s.ensureRoomInCompany(w, r, sess.RoomID, "session not found") {
+		return
+	}
+	if sess.Status == session.StatusLive {
+		writeError(w, http.StatusConflict,
+			"cannot delete a meeting that is still in progress")
+		return
+	}
+
+	// Purge the recordings before the session row: their stored objects
+	// outlive the database, and the row carries the only link to find them.
+	if err := s.recording.DeleteByRoomSession(r.Context(), id); err != nil {
+		s.log.Error("delete session recordings", "err", err, "session", id)
+		writeError(w, http.StatusInternalServerError, "could not delete session")
+		return
+	}
+	if err := s.sessions.Delete(r.Context(), id); err != nil {
+		s.log.Error("delete session", "err", err, "session", id)
+		writeError(w, http.StatusInternalServerError, "could not delete session")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// hostSession resolves the live meeting session of the room a room-host token
+// authorizes, opening one if the join webhook has not yet done so. It writes
+// its own error response on failure.
+func (s *Server) hostSession(w http.ResponseWriter, r *http.Request) (session.Session, bool) {
+	room, ok := s.roomByID(w, r)
+	if !ok {
+		return session.Session{}, false
+	}
+	sess, err := s.sessions.EnsureLive(r.Context(), room.ID, room.Slug)
+	if err != nil {
+		s.log.Error("ensure live session", "err", err, "room", room.Slug)
+		writeError(w, http.StatusInternalServerError, "could not load session")
+		return session.Session{}, false
+	}
+	return sess, true
+}
+
+// handleGetHostSession returns the room's current meeting session to its host,
+// so the in-room UI can show and edit the meeting's name and tags.
+func (s *Server) handleGetHostSession(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.hostSession(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, sess)
+}
+
+// handleUpdateHostSession lets a room's host name and tag the meeting in
+// progress without leaving the room.
+func (s *Server) handleUpdateHostSession(w http.ResponseWriter, r *http.Request) {
+	sess, ok := s.hostSession(w, r)
+	if !ok {
+		return
+	}
+	var req updateSessionRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	updated, err := s.sessions.UpdateMeta(r.Context(), sess.ID, req.Name, req.Tags)
+	if errors.Is(err, session.ErrValidation) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err != nil {
+		s.log.Error("update session", "err", err, "session", sess.ID)
+		writeError(w, http.StatusInternalServerError, "could not update session")
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
 // handleTranscribeSession kicks off (or re-runs) transcription for a meeting
 // session in the background.
 func (s *Server) handleTranscribeSession(w http.ResponseWriter, r *http.Request) {
@@ -219,7 +356,11 @@ func (s *Server) handleTranscribeSession(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	s.transcription.TranscribeRoomSession(id)
+	if err := s.transcription.TranscribeRoomSession(r.Context(), id); err != nil {
+		s.log.Error("enqueue transcription", "err", err, "session", id)
+		writeError(w, http.StatusInternalServerError, "could not start transcription")
+		return
+	}
 	writeJSON(w, http.StatusAccepted, messageResponse{Message: "transcription started"})
 }
 

@@ -74,7 +74,10 @@ func (r *Repository) ListByCompany(ctx context.Context, companyID uuid.UUID) ([]
 // best-effort: a metadata write must never fail an authenticated request.
 func (r *Repository) TouchLastUsed(ctx context.Context, id uuid.UUID) error {
 	_, err := r.pool.Exec(ctx,
-		`UPDATE api_tokens SET last_used_at = now() WHERE id = $1`, id)
+		`UPDATE api_tokens
+		 SET last_used_at = now()
+		 WHERE id = $1
+		   AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')`, id)
 	if err != nil {
 		return fmt.Errorf("touch api token: %w", err)
 	}

@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
-import { FileVideo } from 'lucide-react'
+import { Download, FileVideo } from 'lucide-react'
 import { api } from '@/lib/api'
 import type { RecordingFile } from '@/lib/types'
+import { cn } from '@/lib/utils'
+import { buttonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 
 interface Props {
@@ -32,14 +34,14 @@ export function SessionVideo({ file }: Props) {
     return (
       <Placeholder>
         <FileVideo className="h-6 w-6" />
-        <span>No video recording for this meeting.</span>
+        <span>Видеозаписи этой встречи нет.</span>
       </Placeholder>
     )
   }
   if (failed) {
     return (
       <Placeholder>
-        <span className="text-destructive">Could not load the recording.</span>
+        <span className="text-destructive">Не удалось загрузить запись.</span>
       </Placeholder>
     )
   }
@@ -47,11 +49,23 @@ export function SessionVideo({ file }: Props) {
     return (
       <Placeholder>
         <Spinner />
-        <span>Loading recording…</span>
+        <span>Загрузка записи…</span>
       </Placeholder>
     )
   }
-  return <video controls src={url} className="aspect-video w-full rounded-xl bg-black" />
+  return (
+    <div className="flex flex-col gap-2">
+      <video controls src={url} className="aspect-video w-full rounded-xl bg-black" />
+      <a
+        href={url}
+        download
+        className={cn(buttonVariants({ variant: 'secondary', size: 'sm' }), 'self-start')}
+      >
+        <Download className="h-4 w-4" />
+        Скачать видео
+      </a>
+    </div>
+  )
 }
 
 function Placeholder({ children }: { children: React.ReactNode }) {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/botassist/conference/internal/config"
 	lk "github.com/botassist/conference/internal/livekit"
+	"github.com/botassist/conference/internal/storage"
 	"github.com/google/uuid"
 	"github.com/livekit/protocol/livekit"
 )
@@ -18,15 +19,17 @@ import (
 // per-participant-audio egresses, tracks their files and reacts to LiveKit
 // webhooks.
 type Service struct {
-	repo *Repository
-	lk   *lk.Client
-	s3   config.S3Config
-	log  *slog.Logger
+	repo  *Repository
+	lk    *lk.Client
+	s3    config.S3Config
+	store *storage.S3 // object storage; nil when S3 is not configured
+	log   *slog.Logger
 }
 
-// NewService builds a recording Service.
-func NewService(repo *Repository, client *lk.Client, s3 config.S3Config, log *slog.Logger) *Service {
-	return &Service{repo: repo, lk: client, s3: s3, log: log}
+// NewService builds a recording Service. store may be nil when S3 is not
+// configured; deleting a recording then skips its stored objects.
+func NewService(repo *Repository, client *lk.Client, s3 config.S3Config, store *storage.S3, log *slog.Logger) *Service {
+	return &Service{repo: repo, lk: client, s3: s3, store: store, log: log}
 }
 
 // Start begins recording a live room: one composite MP4 plus one audio file per
@@ -162,8 +165,15 @@ func (s *Service) HandleEgressInfo(ctx context.Context, info *livekit.EgressInfo
 	if info == nil || info.GetEgressId() == "" {
 		return
 	}
-	update := EgressUpdate{Status: mapEgressStatus(info.GetStatus())}
+	if err := s.repo.ApplyEgressUpdate(ctx, info.GetEgressId(), egressInfoToUpdate(info)); err != nil {
+		s.log.Error("apply egress update", "err", err, "egress", info.GetEgressId())
+	}
+}
 
+// egressInfoToUpdate maps a LiveKit EgressInfo to the file-row patch it implies.
+// It is shared by the webhook handler and the reconciliation backstop.
+func egressInfoToUpdate(info *livekit.EgressInfo) EgressUpdate {
+	update := EgressUpdate{Status: mapEgressStatus(info.GetStatus())}
 	if results := info.GetFileResults(); len(results) > 0 {
 		r := results[0]
 		update.S3Key = r.GetFilename()
@@ -178,10 +188,49 @@ func (s *Service) HandleEgressInfo(ctx context.Context, info *livekit.EgressInfo
 			update.EndedAt = &t
 		}
 	}
+	return update
+}
 
-	if err := s.repo.ApplyEgressUpdate(ctx, info.GetEgressId(), update); err != nil {
-		s.log.Error("apply egress update", "err", err, "egress", info.GetEgressId())
+// ReconcileStaleFiles re-checks recording files stuck in a non-terminal status
+// against LiveKit and applies their true egress state. It is the backstop for
+// egress_updated / egress_ended webhooks missed while the server was down — the
+// recording itself finished, but the file row never learned it.
+func (s *Service) ReconcileStaleFiles(ctx context.Context, minAge time.Duration) {
+	files, err := s.repo.UnfinishedFilesBefore(ctx, time.Now().Add(-minAge))
+	if err != nil {
+		s.log.Error("reconcile: list unfinished files", "err", err)
+		return
 	}
+	for _, f := range files {
+		s.reconcileFile(ctx, f)
+	}
+}
+
+// reconcileFile patches one file row from LiveKit's authoritative egress state.
+// An egress LiveKit no longer knows is marked failed so it is not retried.
+func (s *Service) reconcileFile(ctx context.Context, f File) {
+	info, err := s.lk.GetEgress(ctx, f.EgressID)
+	if err != nil {
+		s.log.Warn("reconcile: query egress", "err", err, "egress", f.EgressID)
+		return
+	}
+	if info == nil {
+		if err := s.repo.ApplyEgressUpdate(ctx, f.EgressID, EgressUpdate{Status: FileFailed}); err != nil {
+			s.log.Error("reconcile: fail unknown egress", "err", err, "egress", f.EgressID)
+			return
+		}
+		s.log.Info("reconcile: egress unknown to livekit, marked failed", "egress", f.EgressID, "file", f.ID)
+		return
+	}
+	update := egressInfoToUpdate(info)
+	if update.Status == f.Status {
+		return
+	}
+	if err := s.repo.ApplyEgressUpdate(ctx, f.EgressID, update); err != nil {
+		s.log.Error("reconcile: apply egress update", "err", err, "egress", f.EgressID)
+		return
+	}
+	s.log.Info("reconcile: recovered missed egress webhook", "egress", f.EgressID, "from", f.Status, "to", update.Status)
 }
 
 // SessionsByRoom lists every recording session for a room with its files loaded.
@@ -215,6 +264,37 @@ func (s *Service) SessionsByRoomSession(ctx context.Context, roomSessionID uuid.
 		sessions[i].Files = files
 	}
 	return sessions, nil
+}
+
+// DeleteByRoomSession purges every recording produced by one meeting session:
+// each recording session's objects are removed from storage, then its rows are
+// deleted (the file rows cascade). Storage removal is best-effort — the meeting
+// is being deleted whole, so a failed object delete is logged and the database
+// rows are still dropped rather than kept as an unreachable orphan.
+func (s *Service) DeleteByRoomSession(ctx context.Context, roomSessionID uuid.UUID) error {
+	sessions, err := s.repo.SessionsByRoomSession(ctx, roomSessionID)
+	if err != nil {
+		return err
+	}
+	for _, sess := range sessions {
+		files, err := s.repo.FilesBySession(ctx, sess.ID)
+		if err != nil {
+			return err
+		}
+		for _, f := range files {
+			if s.store == nil || f.S3Key == "" {
+				continue
+			}
+			if err := s.store.Delete(ctx, f.S3Key); err != nil {
+				s.log.Warn("purge recording object", "err", err,
+					"key", f.S3Key, "file", f.ID)
+			}
+		}
+		if err := s.repo.DeleteSession(ctx, sess.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ActiveSession returns the running recording session for a room, or ErrNotFound.
@@ -260,6 +340,12 @@ func (s *Service) startAudioEgress(ctx context.Context, sessionID uuid.UUID, pre
 		TrackSID:            trackSID,
 		S3Key:               key,
 	}); err != nil {
+		if IsUniqueViolation(err) {
+			if stopErr := s.lk.StopEgress(ctx, egressID); stopErr != nil {
+				s.log.Warn("stop duplicate audio egress", "err", stopErr, "egress", egressID, "track", trackSID)
+			}
+			return
+		}
 		s.log.Error("insert audio file", "err", err, "session", sessionID)
 	}
 }

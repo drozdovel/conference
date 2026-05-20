@@ -15,6 +15,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { PasswordInput } from '@/components/ui/password-input'
 import { Spinner } from '@/components/ui/spinner'
 
 interface Props {
@@ -24,8 +25,8 @@ interface Props {
 }
 
 const ROLE_OPTIONS: { value: UserRole; title: string; hint: string; icon: typeof Shield }[] = [
-  { value: 'member', title: 'Member', hint: 'Creates and runs rooms', icon: UserIcon },
-  { value: 'admin', title: 'Admin', hint: 'Also manages the team', icon: Shield },
+  { value: 'member', title: 'Участник', hint: 'Создаёт и проводит встречи', icon: UserIcon },
+  { value: 'admin', title: 'Администратор', hint: 'Также управляет командой', icon: Shield },
 ]
 
 const MIN_PASSWORD = 8
@@ -59,12 +60,12 @@ export function AddUserDialog({ open, onOpenChange, onAdded }: Props) {
         password,
         role,
       })
-      toast.success(`${user.name} added to the team`)
+      toast.success(`${user.name} добавлен(а) в команду`)
       onAdded(user)
       reset()
       onOpenChange(false)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to add the user')
+      toast.error(err instanceof Error ? err.message : 'Не удалось добавить пользователя')
     } finally {
       setBusy(false)
     }
@@ -79,9 +80,9 @@ export function AddUserDialog({ open, onOpenChange, onAdded }: Props) {
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Add a user</DialogTitle>
+          <DialogTitle>Добавить пользователя</DialogTitle>
           <DialogDescription>
-            Create an account for a teammate, then share the password so they can sign in.
+            Создайте аккаунт для участника команды, затем передайте ему пароль для входа.
           </DialogDescription>
         </DialogHeader>
         <form className="flex flex-col gap-4" onSubmit={onSubmit}>
@@ -115,7 +116,7 @@ export function AddUserDialog({ open, onOpenChange, onAdded }: Props) {
           </div>
 
           <div className="flex flex-col gap-2">
-            <Label htmlFor="user-name">Name</Label>
+            <Label htmlFor="user-name">Имя</Label>
             <Input
               id="user-name"
               autoFocus
@@ -138,13 +139,12 @@ export function AddUserDialog({ open, onOpenChange, onAdded }: Props) {
           </div>
 
           <div className="flex flex-col gap-2">
-            <Label htmlFor="user-password">Temporary password</Label>
-            <Input
+            <Label htmlFor="user-password">Временный пароль</Label>
+            <PasswordInput
               id="user-password"
-              type="password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="At least 8 characters"
+              placeholder="Не менее 8 символов"
               minLength={MIN_PASSWORD}
               maxLength={72}
             />
@@ -157,11 +157,11 @@ export function AddUserDialog({ open, onOpenChange, onAdded }: Props) {
               onClick={() => onOpenChange(false)}
               disabled={busy}
             >
-              Cancel
+              Отмена
             </Button>
             <Button type="submit" disabled={busy || !ready}>
               {busy ? <Spinner /> : null}
-              Add user
+              Добавить пользователя
             </Button>
           </DialogFooter>
         </form>

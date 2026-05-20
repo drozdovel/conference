@@ -3,50 +3,40 @@ info:
   title: Conference API
   version: 1.0.0
   description: |
-    Self-hosted video conferencing on LiveKit. The API is multi-tenant: every
-    user belongs to a company, and every authenticated request is scoped to
-    that company.
+    Самостоятельный сервис видеоконференций. Мультитенантный: каждый
+    пользователь принадлежит компании, и запросы ограничены её данными.
 
-    ## Authentication
-
-    Authenticated endpoints expect a `Bearer` credential in the `Authorization`
-    header. The credential is one of:
-
-    - **Session JWT** — short-lived (12h), returned by `/auth/register` and
-      `/auth/login`. Used by the web app.
-    - **API token** — long-lived, revocable and company-scoped, with the fixed
-      prefix `cft_`. Minted at `POST /admin/api-tokens` (admin only) for
-      programmatic access such as the MCP server. The secret is shown once, at
-      creation, and is never recoverable afterwards.
-
-    Both kinds of credential carry a company and a role, so the same
-    authorization rules apply to each. Admin-only endpoints reject a `member`
-    credential with `403`.
+    Защищённые методы требуют заголовок `Authorization: Bearer <токен>`.
+    Токен — это сессионный JWT (12 ч, выдают `/auth/register` и
+    `/auth/login`) или API-токен с префиксом `cft_` (создаёт админ в
+    `POST /admin/api-tokens`, секрет показывается один раз). Оба токена
+    несут компанию и роль; методы только для админа отклоняют роль
+    `member` с кодом `403`.
 servers:
   - url: /api/v1
-    description: Versioned API root
+    description: Корень API с версией
 
 tags:
   - name: Auth
-    description: Registration, login and the current session.
+    description: Регистрация, вход и текущая сессия.
   - name: Company
-    description: The caller's company (tenant).
+    description: Компания вызывающего.
   - name: Team
-    description: Users within the company.
+    description: Пользователи компании.
   - name: API tokens
-    description: Long-lived programmatic credentials.
+    description: Долгоживущие токены для программного доступа.
   - name: Rooms
-    description: Conference and permanent rooms.
+    description: Комнаты для встреч.
   - name: Room control
-    description: Live participant and join-token operations.
+    description: Управление участниками и токены входа.
   - name: Recordings
-    description: Recording sessions and downloadable files.
+    description: Записи встреч и файлы для скачивания.
   - name: Sessions
-    description: Past meeting sessions, with their chat and transcripts.
+    description: Прошедшие встречи с чатом и расшифровками.
   - name: Public
-    description: Unauthenticated endpoints used by the in-browser join flow.
+    description: Открытые методы для входа в комнату из браузера.
   - name: Webhooks
-    description: Inbound callbacks from LiveKit.
+    description: Входящие колбэки от медиасервера.
 
 security:
   - bearerAuth: []
@@ -55,8 +45,8 @@ paths:
   /auth/register:
     post:
       tags: [Auth]
-      summary: Register a company
-      description: Creates a new company together with its first user, who becomes the company admin, and returns a session for that user.
+      summary: Регистрация компании
+      description: Создаёт компанию с первым пользователем-админом и возвращает его сессию.
       security: []
       requestBody:
         required: true
@@ -66,7 +56,7 @@ paths:
               $ref: '#/components/schemas/RegisterRequest'
       responses:
         '200':
-          description: Company and admin created.
+          description: Компания и админ созданы.
           content:
             application/json:
               schema:
@@ -79,8 +69,8 @@ paths:
   /auth/login:
     post:
       tags: [Auth]
-      summary: Log in
-      description: Verifies an email/password pair and returns a session.
+      summary: Вход
+      description: Проверяет email и пароль, возвращает сессию.
       security: []
       requestBody:
         required: true
@@ -90,7 +80,7 @@ paths:
               $ref: '#/components/schemas/LoginRequest'
       responses:
         '200':
-          description: Authenticated.
+          description: Вход выполнен.
           content:
             application/json:
               schema:
@@ -101,11 +91,11 @@ paths:
   /auth/me:
     get:
       tags: [Auth]
-      summary: Current account
-      description: Returns the user and company of the live session.
+      summary: Текущий аккаунт
+      description: Пользователь и компания текущей сессии.
       responses:
         '200':
-          description: The signed-in account.
+          description: Текущий аккаунт.
           content:
             application/json:
               schema:
@@ -116,14 +106,14 @@ paths:
   /rooms/{slug}:
     get:
       tags: [Public]
-      summary: Public room info
-      description: Non-sensitive room info for the pre-join screen. Not company-scoped — slugs are globally unique.
+      summary: Публичные данные комнаты
+      description: Открытые данные комнаты для экрана входа.
       security: []
       parameters:
         - $ref: '#/components/parameters/Slug'
       responses:
         '200':
-          description: The room.
+          description: Комната.
           content:
             application/json:
               schema:
@@ -134,8 +124,11 @@ paths:
   /rooms/{slug}/join:
     post:
       tags: [Public]
-      summary: Join a room
-      description: Issues a guest LiveKit token for a public room join.
+      summary: Вход в комнату
+      description: >-
+        Единая точка входа в комнату. Правильный пароль впускает ведущим;
+        пустой пароль — гостем (в зал ожидания, если он включён); неверный
+        пароль отклоняется.
       security: []
       parameters:
         - $ref: '#/components/parameters/Slug'
@@ -147,7 +140,7 @@ paths:
               $ref: '#/components/schemas/JoinRequest'
       responses:
         '200':
-          description: Join credentials.
+          description: Данные для входа.
           content:
             application/json:
               schema:
@@ -160,14 +153,14 @@ paths:
   /rooms/{slug}/messages:
     get:
       tags: [Public]
-      summary: List live chat
-      description: Returns the chat of a room's live meeting session, or an empty list when no meeting is in progress.
+      summary: Чат встречи
+      description: Сообщения чата текущей встречи; пустой список, если встречи нет.
       security: []
       parameters:
         - $ref: '#/components/parameters/Slug'
       responses:
         '200':
-          description: Chat messages.
+          description: Сообщения чата.
           content:
             application/json:
               schema:
@@ -176,9 +169,10 @@ paths:
                   $ref: '#/components/schemas/ChatMessage'
     post:
       tags: [Public]
-      summary: Post a chat message
-      description: Persists an in-room chat message in the room's live meeting session.
-      security: []
+      summary: Отправить сообщение
+      description: Сохраняет сообщение в чате текущей встречи. Требует room-chat токен из JoinResponse.
+      security:
+        - bearerAuth: []
       parameters:
         - $ref: '#/components/parameters/Slug'
       requestBody:
@@ -189,7 +183,7 @@ paths:
               $ref: '#/components/schemas/ChatMessageRequest'
       responses:
         '201':
-          description: Message stored.
+          description: Сообщение сохранено.
           content:
             application/json:
               schema:
@@ -199,11 +193,11 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
-  /livekit/webhook:
+  /media/webhook:
     post:
       tags: [Webhooks]
-      summary: LiveKit webhook
-      description: Inbound LiveKit event callback (track/egress/room lifecycle). Authenticated by the LiveKit request signature, not by a session credential.
+      summary: Вебхук медиасервера
+      description: Входящий колбэк о событиях встречи. Проверяется по подписи запроса, а не по токену.
       security: []
       requestBody:
         required: true
@@ -213,15 +207,15 @@ paths:
               type: object
       responses:
         '200':
-          description: Event accepted.
+          description: Событие принято.
 
   /admin/company:
     get:
       tags: [Company]
-      summary: Get company
+      summary: Получить компанию
       responses:
         '200':
-          description: The caller's company.
+          description: Компания.
           content:
             application/json:
               schema:
@@ -230,8 +224,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
     patch:
       tags: [Company]
-      summary: Rename company
-      description: Admin only.
+      summary: Переименовать компанию
+      description: Только админ.
       requestBody:
         required: true
         content:
@@ -240,7 +234,7 @@ paths:
               $ref: '#/components/schemas/UpdateCompanyRequest'
       responses:
         '200':
-          description: The updated company.
+          description: Обновлённая компания.
           content:
             application/json:
               schema:
@@ -253,10 +247,10 @@ paths:
   /admin/users:
     get:
       tags: [Team]
-      summary: List users
+      summary: Список пользователей
       responses:
         '200':
-          description: Every user in the company.
+          description: Все пользователи компании.
           content:
             application/json:
               schema:
@@ -267,8 +261,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
     post:
       tags: [Team]
-      summary: Add a user
-      description: Admin only.
+      summary: Добавить пользователя
+      description: Только админ.
       requestBody:
         required: true
         content:
@@ -277,7 +271,7 @@ paths:
               $ref: '#/components/schemas/CreateUserRequest'
       responses:
         '201':
-          description: The created user.
+          description: Созданный пользователь.
           content:
             application/json:
               schema:
@@ -292,8 +286,8 @@ paths:
   /admin/users/{id}:
     patch:
       tags: [Team]
-      summary: Update a user
-      description: Applies a partial update to a team member. Admin only. The company's last admin cannot be demoted.
+      summary: Изменить пользователя
+      description: Частичное изменение. Только админ. Последнего админа нельзя понизить.
       parameters:
         - $ref: '#/components/parameters/Id'
       requestBody:
@@ -304,7 +298,7 @@ paths:
               $ref: '#/components/schemas/UpdateUserRequest'
       responses:
         '200':
-          description: The updated user.
+          description: Обновлённый пользователь.
           content:
             application/json:
               schema:
@@ -319,13 +313,13 @@ paths:
           $ref: '#/components/responses/Conflict'
     delete:
       tags: [Team]
-      summary: Remove a user
-      description: Admin only. The caller cannot delete their own account, and the company's last admin cannot be removed.
+      summary: Удалить пользователя
+      description: Только админ. Нельзя удалить себя и последнего админа.
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
         '200':
-          description: The user was removed.
+          description: Пользователь удалён.
           content:
             application/json:
               schema:
@@ -342,11 +336,11 @@ paths:
   /admin/api-tokens:
     get:
       tags: [API tokens]
-      summary: List API tokens
-      description: Admin only. Secrets are never returned — only the display prefix and usage metadata.
+      summary: Список API-токенов
+      description: Только админ. Секреты не возвращаются.
       responses:
         '200':
-          description: The company's API tokens, newest first.
+          description: API-токены компании, новые сверху.
           content:
             application/json:
               schema:
@@ -357,11 +351,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
     post:
       tags: [API tokens]
-      summary: Mint an API token
-      description: |
-        Admin only. Creates a long-lived bearer credential. The plaintext
-        secret is returned exactly once, in the response — it is never stored
-        and cannot be recovered afterwards.
+      summary: Создать API-токен
+      description: Только админ. Секрет возвращается один раз и не восстанавливается.
       requestBody:
         required: true
         content:
@@ -370,7 +361,7 @@ paths:
               $ref: '#/components/schemas/CreateTokenRequest'
       responses:
         '201':
-          description: The token metadata plus its one-time secret.
+          description: Метаданные токена и одноразовый секрет.
           content:
             application/json:
               schema:
@@ -383,13 +374,13 @@ paths:
   /admin/api-tokens/{id}:
     delete:
       tags: [API tokens]
-      summary: Revoke an API token
-      description: Admin only. Revoking is permanent and idempotent.
+      summary: Отозвать API-токен
+      description: Только админ. Отзыв необратим и идемпотентен.
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
         '200':
-          description: The revoked token.
+          description: Отозванный токен.
           content:
             application/json:
               schema:
@@ -402,10 +393,10 @@ paths:
   /admin/rooms:
     get:
       tags: [Rooms]
-      summary: List rooms
+      summary: Список комнат
       responses:
         '200':
-          description: Every room in the company.
+          description: Все комнаты компании.
           content:
             application/json:
               schema:
@@ -416,7 +407,7 @@ paths:
           $ref: '#/components/responses/Unauthorized'
     post:
       tags: [Rooms]
-      summary: Create a room
+      summary: Создать комнату
       requestBody:
         required: true
         content:
@@ -425,7 +416,7 @@ paths:
               $ref: '#/components/schemas/CreateRoomRequest'
       responses:
         '201':
-          description: The created room.
+          description: Созданная комната.
           content:
             application/json:
               schema:
@@ -436,12 +427,12 @@ paths:
   /admin/rooms/{id}:
     get:
       tags: [Rooms]
-      summary: Get a room
+      summary: Получить комнату
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
         '200':
-          description: The room.
+          description: Комната.
           content:
             application/json:
               schema:
@@ -450,8 +441,8 @@ paths:
           $ref: '#/components/responses/NotFound'
     patch:
       tags: [Rooms]
-      summary: Update a room
-      description: Applies a partial update; a null field is left unchanged.
+      summary: Изменить комнату
+      description: Частичное изменение; пропущенные поля не меняются.
       parameters:
         - $ref: '#/components/parameters/Id'
       requestBody:
@@ -462,7 +453,7 @@ paths:
               $ref: '#/components/schemas/UpdateRoomRequest'
       responses:
         '200':
-          description: The updated room.
+          description: Обновлённая комната.
           content:
             application/json:
               schema:
@@ -473,13 +464,13 @@ paths:
           $ref: '#/components/responses/NotFound'
     delete:
       tags: [Rooms]
-      summary: Archive a room
-      description: Soft-deletes a room — it stays in the database but is no longer joinable.
+      summary: Архивировать комнату
+      description: Мягкое удаление — комната остаётся в базе, но недоступна для входа.
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
         '200':
-          description: The archived room.
+          description: Архивированная комната.
           content:
             application/json:
               schema:
@@ -490,13 +481,13 @@ paths:
   /admin/rooms/{id}/reactivate:
     post:
       tags: [Rooms]
-      summary: Reactivate a room
-      description: Restores an archived room to active, making it joinable again.
+      summary: Восстановить комнату
+      description: Возвращает архивную комнату в активное состояние.
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
         '200':
-          description: The reactivated room.
+          description: Восстановленная комната.
           content:
             application/json:
               schema:
@@ -504,40 +495,15 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
-  /admin/rooms/{id}/host-token:
-    post:
-      tags: [Room control]
-      summary: Issue a host token
-      description: Issues a LiveKit token with room-admin privileges for the caller to join as host.
-      parameters:
-        - $ref: '#/components/parameters/Id'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/JoinRequest'
-      responses:
-        '200':
-          description: Host join credentials.
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/JoinResponse'
-        '400':
-          $ref: '#/components/responses/BadRequest'
-        '404':
-          $ref: '#/components/responses/NotFound'
-
   /admin/rooms/{id}/participants:
     get:
       tags: [Room control]
-      summary: List live participants
+      summary: Участники онлайн
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
         '200':
-          description: The participants currently connected to the room.
+          description: Участники, подключённые к комнате сейчас.
           content:
             application/json:
               schema:
@@ -552,14 +518,14 @@ paths:
   /admin/rooms/{id}/participants/{identity}/mute:
     post:
       tags: [Room control]
-      summary: Mute a participant
-      description: Server-mutes a participant's audio tracks.
+      summary: Заглушить участника
+      description: Отключает звук участника на стороне сервера.
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/Identity'
       responses:
         '200':
-          description: The participant was muted.
+          description: Участник заглушён.
           content:
             application/json:
               schema:
@@ -572,14 +538,14 @@ paths:
   /admin/rooms/{id}/participants/{identity}/remove:
     post:
       tags: [Room control]
-      summary: Remove a participant
-      description: Disconnects a participant from the room.
+      summary: Удалить участника
+      description: Отключает участника от комнаты.
       parameters:
         - $ref: '#/components/parameters/Id'
         - $ref: '#/components/parameters/Identity'
       responses:
         '200':
-          description: The participant was removed.
+          description: Участник удалён.
           content:
             application/json:
               schema:
@@ -592,13 +558,13 @@ paths:
   /admin/rooms/{id}/recording/start:
     post:
       tags: [Recordings]
-      summary: Start recording
-      description: Starts the composite video and per-participant audio egresses for a live room.
+      summary: Начать запись
+      description: Запускает запись общего видео и аудио каждого участника для идущей встречи.
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
         '201':
-          description: The recording session.
+          description: Сессия записи.
           content:
             application/json:
               schema:
@@ -615,12 +581,12 @@ paths:
   /admin/rooms/{id}/recording/stop:
     post:
       tags: [Recordings]
-      summary: Stop recording
+      summary: Остановить запись
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
         '200':
-          description: The stopped recording session.
+          description: Остановленная сессия записи.
           content:
             application/json:
               schema:
@@ -633,32 +599,32 @@ paths:
   /admin/rooms/{id}/recording/active:
     get:
       tags: [Recordings]
-      summary: Active recording
-      description: Returns the running recording session for a room, or 204 when none is active.
+      summary: Активная запись
+      description: Текущая сессия записи комнаты или 204, если записи нет.
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
         '200':
-          description: The active recording session.
+          description: Активная сессия записи.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/RecordingSession'
         '204':
-          description: No active recording.
+          description: Активной записи нет.
         '404':
           $ref: '#/components/responses/NotFound'
 
   /admin/rooms/{id}/recordings:
     get:
       tags: [Recordings]
-      summary: List recordings
-      description: Lists every recording session for a room.
+      summary: Список записей
+      description: Все сессии записи комнаты.
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
         '200':
-          description: The room's recording sessions.
+          description: Сессии записи комнаты.
           content:
             application/json:
               schema:
@@ -671,19 +637,19 @@ paths:
   /admin/recordings/{fileId}/url:
     get:
       tags: [Recordings]
-      summary: Presign a recording file
-      description: Returns a short-lived, presigned download URL for a finalized recording file.
+      summary: Ссылка на файл записи
+      description: Возвращает временную ссылку для скачивания готового файла записи.
       parameters:
         - name: fileId
           in: path
           required: true
-          description: Recording file id.
+          description: Идентификатор файла записи.
           schema:
             type: string
             format: uuid
       responses:
         '200':
-          description: The presigned URL and its expiry.
+          description: Ссылка для скачивания и срок её действия.
           content:
             application/json:
               schema:
@@ -698,39 +664,41 @@ paths:
   /admin/sessions:
     get:
       tags: [Sessions]
-      summary: Search meeting sessions
-      description: |
-        Lists meeting sessions across all of the caller company's rooms,
-        narrowed by an optional room, status and started-at range, and
-        paginated with limit/offset.
+      summary: Поиск встреч
+      description: Встречи по всем комнатам компании с фильтрами и постраничной выдачей.
       parameters:
         - name: from
           in: query
-          description: Only sessions started at or after this RFC3339 timestamp.
+          description: Встречи, начавшиеся не раньше этого момента (RFC3339).
           schema:
             type: string
             format: date-time
         - name: to
           in: query
-          description: Only sessions started at or before this RFC3339 timestamp.
+          description: Встречи, начавшиеся не позже этого момента (RFC3339).
           schema:
             type: string
             format: date-time
         - name: roomId
           in: query
-          description: Restrict to a single room.
+          description: Только одна комната.
           schema:
             type: string
             format: uuid
         - name: status
           in: query
-          description: Restrict to live or ended sessions.
+          description: Только идущие или завершённые встречи.
           schema:
             type: string
             enum: [live, ended]
+        - name: search
+          in: query
+          description: Поиск по названию, тегам, чату и расшифровке встречи.
+          schema:
+            type: string
         - name: limit
           in: query
-          description: Page size (default 50, max 200).
+          description: Размер страницы (по умолчанию 50, максимум 200).
           schema:
             type: integer
             default: 50
@@ -738,14 +706,14 @@ paths:
             maximum: 200
         - name: offset
           in: query
-          description: Number of sessions to skip.
+          description: Сколько встреч пропустить.
           schema:
             type: integer
             default: 0
             minimum: 0
       responses:
         '200':
-          description: A page of matching sessions.
+          description: Страница встреч по фильтру.
           content:
             application/json:
               schema:
@@ -758,60 +726,159 @@ paths:
   /admin/rooms/{id}/sessions:
     get:
       tags: [Sessions]
-      summary: List a room's sessions
+      summary: Встречи комнаты
+      description: Встречи одной комнаты с фильтрами и постраничной выдачей.
       parameters:
         - $ref: '#/components/parameters/Id'
+        - name: from
+          in: query
+          description: Встречи, начавшиеся не раньше этого момента (RFC3339).
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          description: Встречи, начавшиеся не позже этого момента (RFC3339).
+          schema:
+            type: string
+            format: date-time
+        - name: status
+          in: query
+          description: Только идущие или завершённые встречи.
+          schema:
+            type: string
+            enum: [live, ended]
+        - name: search
+          in: query
+          description: Поиск по названию, тегам, чату и расшифровке встречи.
+          schema:
+            type: string
+        - name: minDuration
+          in: query
+          description: Минимальная длительность встречи в секундах.
+          schema:
+            type: integer
+            minimum: 0
+        - name: maxDuration
+          in: query
+          description: Максимальная длительность встречи в секундах.
+          schema:
+            type: integer
+            minimum: 0
+        - name: limit
+          in: query
+          description: Размер страницы (по умолчанию 50, максимум 200).
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 200
+        - name: offset
+          in: query
+          description: Сколько встреч пропустить.
+          schema:
+            type: integer
+            default: 0
+            minimum: 0
       responses:
         '200':
-          description: The room's meeting sessions, newest first.
+          description: Страница встреч комнаты, новые сверху.
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: '#/components/schemas/SessionSummary'
+                $ref: '#/components/schemas/SessionPage'
         '404':
           $ref: '#/components/responses/NotFound'
 
   /admin/sessions/{sessionId}:
     get:
       tags: [Sessions]
-      summary: Get a session
-      description: Returns one meeting session with its recordings, chat and (when available) transcript.
+      summary: Получить встречу
+      description: Встреча с записями, чатом и расшифровкой, если она есть.
       parameters:
         - name: sessionId
           in: path
           required: true
-          description: Meeting session id.
+          description: Идентификатор встречи.
           schema:
             type: string
             format: uuid
       responses:
         '200':
-          description: The session detail.
+          description: Данные встречи.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/SessionDetail'
         '404':
           $ref: '#/components/responses/NotFound'
-
-  /admin/sessions/{sessionId}/transcribe:
-    post:
+    patch:
       tags: [Sessions]
-      summary: Transcribe a session
-      description: Kicks off (or re-runs) transcription for a meeting session in the background.
+      summary: Пометить встречу
+      description: Задаёт название и теги встречи. Пропущенное поле не меняется.
       parameters:
         - name: sessionId
           in: path
           required: true
-          description: Meeting session id.
+          description: Идентификатор встречи.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionLabelUpdate'
+      responses:
+        '200':
+          description: Обновлённая встреча.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      tags: [Sessions]
+      summary: Удалить встречу
+      description: >-
+        Безвозвратно удаляет встречу: её чат, расшифровку и записи вместе с
+        файлами в хранилище. Идущую встречу удалить нельзя.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          description: Идентификатор встречи.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '204':
+          description: Встреча удалена.
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /admin/sessions/{sessionId}/transcribe:
+    post:
+      tags: [Sessions]
+      summary: Расшифровать встречу
+      description: Запускает или перезапускает расшифровку встречи в фоне.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          description: Идентификатор встречи.
           schema:
             type: string
             format: uuid
       responses:
         '202':
-          description: Transcription started.
+          description: Расшифровка запущена.
           content:
             application/json:
               schema:
@@ -826,14 +893,14 @@ components:
     bearerAuth:
       type: http
       scheme: bearer
-      description: A session JWT or a long-lived API token (prefix `cft_`).
+      description: Сессионный JWT, API-токен с префиксом `cft_` или room-scoped токен там, где это указано.
 
   parameters:
     Id:
       name: id
       in: path
       required: true
-      description: Resource id.
+      description: Идентификатор ресурса.
       schema:
         type: string
         format: uuid
@@ -841,56 +908,56 @@ components:
       name: slug
       in: path
       required: true
-      description: A room's globally unique URL slug.
+      description: Уникальный slug комнаты в URL.
       schema:
         type: string
     Identity:
       name: identity
       in: path
       required: true
-      description: A live participant's LiveKit identity.
+      description: Идентификатор участника встречи.
       schema:
         type: string
 
   responses:
     BadRequest:
-      description: The request payload was rejected.
+      description: Некорректный запрос.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     Unauthorized:
-      description: Missing, invalid or expired credentials.
+      description: Нет токена либо он недействителен или истёк.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     Forbidden:
-      description: The credential lacks the required role.
+      description: Недостаточно прав для этого метода.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     NotFound:
-      description: The resource does not exist or is not visible to the caller.
+      description: Ресурс не найден или недоступен.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     Conflict:
-      description: The request conflicts with the current state.
+      description: Запрос конфликтует с текущим состоянием.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     NotImplemented:
-      description: An optional capability (recording or transcription) is not configured.
+      description: Возможность (запись или расшифровка) не настроена.
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
     BadGateway:
-      description: The upstream media server could not be reached.
+      description: Медиасервер недоступен.
       content:
         application/json:
           schema:
@@ -903,7 +970,7 @@ components:
       properties:
         error:
           type: string
-          description: A human-readable error message; never leaks server internals.
+          description: Понятное сообщение об ошибке без внутренних деталей.
 
     Message:
       type: object
@@ -931,7 +998,7 @@ components:
     Role:
       type: string
       enum: [admin, member]
-      description: A principal's permission level within their company.
+      description: Уровень доступа в компании.
 
     User:
       type: object
@@ -963,7 +1030,7 @@ components:
       properties:
         token:
           type: string
-          description: A session JWT to send as the Bearer credential.
+          description: Сессионный JWT для заголовка Authorization.
         expiresAt:
           type: string
           format: date-time
@@ -983,21 +1050,18 @@ components:
 
     Room:
       type: object
-      required: [id, slug, name, description, type, status, maxParticipants, createdAt, updatedAt]
+      required: [id, slug, name, description, status, maxParticipants, createdAt, updatedAt]
       properties:
         id:
           type: string
           format: uuid
         slug:
           type: string
-          description: Globally unique; used as the LiveKit room name and the S3 key prefix for recordings.
+          description: Уникальный идентификатор комнаты в URL.
         name:
           type: string
         description:
           type: string
-        type:
-          type: string
-          enum: [conference, permanent]
         status:
           type: string
           enum: [active, archived]
@@ -1021,7 +1085,7 @@ components:
 
     PublicRoom:
       type: object
-      required: [slug, name, description, type]
+      required: [slug, name, description]
       properties:
         slug:
           type: string
@@ -1029,20 +1093,17 @@ components:
           type: string
         description:
           type: string
-        type:
-          type: string
-          enum: [conference, permanent]
 
     JoinResponse:
       type: object
-      required: [token, wsUrl, roomName, roomTitle, identity, displayName, isHost]
+      required: [token, wsUrl, roomName, roomTitle, identity, displayName, chatToken, isHost]
       properties:
         token:
           type: string
-          description: A LiveKit access token.
+          description: Токен доступа к встрече.
         wsUrl:
           type: string
-          description: The LiveKit WebSocket URL to connect to.
+          description: WebSocket-адрес для подключения.
         roomName:
           type: string
         roomTitle:
@@ -1051,6 +1112,9 @@ components:
           type: string
         displayName:
           type: string
+        chatToken:
+          type: string
+          description: Room-scoped токен для сохранения сообщений чата.
         isHost:
           type: boolean
 
@@ -1069,7 +1133,7 @@ components:
         joinedAt:
           type: integer
           format: int64
-          description: Unix timestamp (seconds).
+          description: Unix-время в секундах.
         hasAudio:
           type: boolean
         audioMuted:
@@ -1079,7 +1143,7 @@ components:
 
     ApiToken:
       type: object
-      description: An API token's metadata. The secret is never included.
+      description: Метаданные API-токена; секрет не включается.
       required: [id, companyId, name, prefix, role, createdAt]
       properties:
         id:
@@ -1091,12 +1155,12 @@ components:
         createdBy:
           type: string
           format: uuid
-          description: The user who minted the token; absent if that user was deleted.
+          description: Кто создал токен; отсутствует, если пользователь удалён.
         name:
           type: string
         prefix:
           type: string
-          description: The leading characters of the secret, shown to identify a token.
+          description: Первые символы секрета для опознания токена.
         role:
           $ref: '#/components/schemas/Role'
         lastUsedAt:
@@ -1105,11 +1169,11 @@ components:
         expiresAt:
           type: string
           format: date-time
-          description: Absent when the token never expires.
+          description: Отсутствует, если токен бессрочный.
         revokedAt:
           type: string
           format: date-time
-          description: Present once the token has been revoked.
+          description: Указано после отзыва токена.
         createdAt:
           type: string
           format: date-time
@@ -1122,11 +1186,11 @@ components:
           $ref: '#/components/schemas/ApiToken'
         secret:
           type: string
-          description: The plaintext bearer secret. Shown once, here, and never recoverable afterwards.
+          description: Секрет токена. Показывается один раз и не восстанавливается.
 
     Session:
       type: object
-      required: [id, roomId, livekitRoom, status, startedAt]
+      required: [id, roomId, mediaRoom, name, tags, status, startedAt]
       properties:
         id:
           type: string
@@ -1134,8 +1198,16 @@ components:
         roomId:
           type: string
           format: uuid
-        livekitRoom:
+        mediaRoom:
           type: string
+        name:
+          type: string
+          description: Название встречи; пустая строка, если не задано.
+        tags:
+          type: array
+          items:
+            type: string
+          description: Теги встречи.
         status:
           type: string
           enum: [live, ended]
@@ -1146,10 +1218,28 @@ components:
           type: string
           format: date-time
 
+    SessionLabelUpdate:
+      type: object
+      description: >-
+        Частичное обновление метки встречи. Пропущенное поле не меняется;
+        пустой массив tags очищает теги.
+      properties:
+        name:
+          type: string
+          maxLength: 120
+          description: Название встречи.
+        tags:
+          type: array
+          items:
+            type: string
+            maxLength: 40
+          maxItems: 20
+          description: Теги встречи.
+
     SessionSummary:
       type: object
-      description: A session enriched with aggregate counts.
-      required: [id, roomId, livekitRoom, status, startedAt, messageCount, recordingCount, transcriptStatus]
+      description: Встреча со сводными счётчиками.
+      required: [id, roomId, mediaRoom, name, tags, status, startedAt, messageCount, recordingCount, transcriptStatus]
       properties:
         id:
           type: string
@@ -1157,8 +1247,16 @@ components:
         roomId:
           type: string
           format: uuid
-        livekitRoom:
+        mediaRoom:
           type: string
+        name:
+          type: string
+          description: Название встречи; пустая строка, если не задано.
+        tags:
+          type: array
+          items:
+            type: string
+          description: Теги встречи.
         status:
           type: string
           enum: [live, ended]
@@ -1170,17 +1268,17 @@ components:
           format: date-time
         roomName:
           type: string
-          description: Populated by the company-wide listing.
+          description: Заполняется при выдаче по всей компании.
         roomSlug:
           type: string
-          description: Populated by the company-wide listing.
+          description: Заполняется при выдаче по всей компании.
         messageCount:
           type: integer
         recordingCount:
           type: integer
         transcriptStatus:
           type: string
-          description: The transcript's status, or an empty string when none exists.
+          description: Статус расшифровки; пустая строка, если её нет.
 
     SessionPage:
       type: object
@@ -1192,7 +1290,7 @@ components:
             $ref: '#/components/schemas/SessionSummary'
         total:
           type: integer
-          description: Total sessions matching the filter, ignoring limit/offset.
+          description: Всего встреч по фильтру, без учёта limit и offset.
         limit:
           type: integer
         offset:
@@ -1237,7 +1335,7 @@ components:
 
     RecordingSession:
       type: object
-      required: [id, roomId, livekitRoom, status, startedBy, startedAt, files]
+      required: [id, roomId, mediaRoom, status, startedBy, startedAt, files]
       properties:
         id:
           type: string
@@ -1248,7 +1346,7 @@ components:
         roomSessionId:
           type: string
           format: uuid
-        livekitRoom:
+        mediaRoom:
           type: string
         status:
           type: string
@@ -1316,7 +1414,7 @@ components:
       properties:
         url:
           type: string
-          description: A presigned, short-lived download URL.
+          description: Временная ссылка для скачивания.
         expiresAt:
           type: string
           format: date-time
@@ -1366,7 +1464,7 @@ components:
         startMs:
           type: integer
           format: int64
-          description: Millisecond offset from the start of the meeting.
+          description: Смещение в миллисекундах от начала встречи.
         endMs:
           type: integer
           format: int64
@@ -1424,7 +1522,7 @@ components:
 
     UpdateUserRequest:
       type: object
-      description: A partial update; an omitted field is left unchanged.
+      description: Частичное изменение; пропущенные поля не меняются.
       properties:
         name:
           type: string
@@ -1437,39 +1535,36 @@ components:
       properties:
         name:
           type: string
-          description: A human label for the token.
+          description: Название токена.
           maxLength: 120
         role:
           allOf:
             - $ref: '#/components/schemas/Role'
-          description: The token's permission level; defaults to admin.
+          description: Роль токена; по умолчанию admin.
         expiresInDays:
           type: integer
-          description: Days until the token expires; 0 (or omitted) means it never expires.
+          description: Через сколько дней истекает; 0 или пусто — бессрочно.
           minimum: 0
           maximum: 3650
 
     CreateRoomRequest:
       type: object
-      required: [name, type]
+      required: [name]
       properties:
         name:
           type: string
         description:
           type: string
-        type:
-          type: string
-          enum: [conference, permanent]
         scheduledAt:
           type: string
           format: date-time
         maxParticipants:
           type: integer
-          description: Defaults to 50 when omitted or zero.
+          description: По умолчанию 50.
 
     UpdateRoomRequest:
       type: object
-      description: A partial update; an omitted field is left unchanged.
+      description: Частичное изменение; пропущенные поля не меняются.
       properties:
         name:
           type: string
@@ -1487,15 +1582,17 @@ components:
       properties:
         name:
           type: string
-          description: The participant's display name.
+          description: Отображаемое имя участника.
 
     ChatMessageRequest:
       type: object
-      required: [identity, body]
+      required: [body]
       properties:
         identity:
           type: string
+          deprecated: true
         name:
           type: string
+          deprecated: true
         body:
           type: string

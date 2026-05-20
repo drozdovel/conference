@@ -1,9 +1,7 @@
 import { useState } from 'react'
-import { CalendarClock, Infinity as InfinityIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
-import type { Room, RoomType } from '@/lib/types'
-import { cn } from '@/lib/utils'
+import type { Room } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -26,22 +24,15 @@ interface Props {
   onCreated: (room: Room) => void
 }
 
-const TYPE_OPTIONS: { value: RoomType; title: string; hint: string; icon: typeof InfinityIcon }[] = [
-  { value: 'conference', title: 'Conference', hint: 'One-off meeting', icon: CalendarClock },
-  { value: 'permanent', title: 'Permanent', hint: 'Always-open room', icon: InfinityIcon },
-]
-
 export function CreateRoomDialog({ open, onOpenChange, onCreated }: Props) {
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
-  const [type, setType] = useState<RoomType>('conference')
   const [maxParticipants, setMaxParticipants] = useState(DEFAULT_MAX)
   const [busy, setBusy] = useState(false)
 
   function reset() {
     setName('')
     setDescription('')
-    setType('conference')
     setMaxParticipants(DEFAULT_MAX)
   }
 
@@ -53,15 +44,14 @@ export function CreateRoomDialog({ open, onOpenChange, onCreated }: Props) {
       const room = await api.createRoom({
         name: name.trim(),
         description: description.trim(),
-        type,
         maxParticipants,
       })
-      toast.success(`Room "${room.name}" created`)
+      toast.success(`Комната «${room.name}» создана`)
       onCreated(room)
       reset()
       onOpenChange(false)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to create room')
+      toast.error(err instanceof Error ? err.message : 'Не удалось создать комнату')
     } finally {
       setBusy(false)
     }
@@ -76,61 +66,37 @@ export function CreateRoomDialog({ open, onOpenChange, onCreated }: Props) {
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>New room</DialogTitle>
+          <DialogTitle>Новая комната</DialogTitle>
           <DialogDescription>
-            Conferences are for scheduled calls; permanent rooms stay open for repeated use.
+            Создайте комнату и поделитесь ссылкой — она остаётся открытой для повторного использования.
           </DialogDescription>
         </DialogHeader>
         <form className="flex flex-col gap-4" onSubmit={onSubmit}>
-          <div className="grid grid-cols-2 gap-3">
-            {TYPE_OPTIONS.map((opt) => {
-              const Icon = opt.icon
-              const selected = type === opt.value
-              return (
-                <button
-                  key={opt.value}
-                  type="button"
-                  onClick={() => setType(opt.value)}
-                  className={cn(
-                    'flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors',
-                    selected
-                      ? 'border-primary bg-primary/10'
-                      : 'border-border hover:border-muted-foreground/40',
-                  )}
-                >
-                  <Icon className={cn('h-4 w-4', selected ? 'text-primary' : 'text-muted-foreground')} />
-                  <span className="text-sm font-medium">{opt.title}</span>
-                  <span className="text-xs text-muted-foreground">{opt.hint}</span>
-                </button>
-              )
-            })}
-          </div>
-
           <div className="flex flex-col gap-2">
-            <Label htmlFor="room-name">Name</Label>
+            <Label htmlFor="room-name">Имя</Label>
             <Input
               id="room-name"
               autoFocus
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Weekly sync"
+              placeholder="Еженедельная синхронизация"
               maxLength={120}
             />
           </div>
 
           <div className="flex flex-col gap-2">
-            <Label htmlFor="room-desc">Description</Label>
+            <Label htmlFor="room-desc">Описание</Label>
             <Textarea
               id="room-desc"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Optional — shown to participants before they join."
+              placeholder="Необязательно — показывается участникам перед входом."
               maxLength={2000}
             />
           </div>
 
           <div className="flex flex-col gap-2">
-            <Label htmlFor="room-max">Max participants</Label>
+            <Label htmlFor="room-max">Макс. участников</Label>
             <Input
               id="room-max"
               type="number"
@@ -144,11 +110,11 @@ export function CreateRoomDialog({ open, onOpenChange, onCreated }: Props) {
 
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
-              Cancel
+              Отмена
             </Button>
             <Button type="submit" disabled={busy || !name.trim()}>
               {busy ? <Spinner /> : null}
-              Create room
+              Создать комнату
             </Button>
           </DialogFooter>
         </form>

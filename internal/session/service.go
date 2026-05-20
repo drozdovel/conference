@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -15,6 +16,11 @@ const (
 
 	defaultSessionLimit = 50
 	maxSessionLimit     = 200
+
+	// Bounds on a session's editable label.
+	maxSessionNameRunes = 120
+	maxTags             = 20
+	maxTagRunes         = 40
 )
 
 // Service holds session and in-room chat business logic.
@@ -64,9 +70,79 @@ func (s *Service) ByID(ctx context.Context, id uuid.UUID) (Session, error) {
 	return s.repo.ByID(ctx, id)
 }
 
+// UpdateMeta sets a session's label — a free-text name and a tag set. A nil
+// field is left unchanged. The name is trimmed; tags are trimmed, de-duplicated
+// (case-insensitively) and capped. It returns ErrNotFound for an unknown id and
+// ErrValidation for a rejected payload.
+func (s *Service) UpdateMeta(ctx context.Context, id uuid.UUID, name *string, tags *[]string) (Session, error) {
+	var cleanName *string
+	if name != nil {
+		trimmed := strings.TrimSpace(*name)
+		if len([]rune(trimmed)) > maxSessionNameRunes {
+			return Session{}, fmt.Errorf("%w: name must be at most %d characters", ErrValidation, maxSessionNameRunes)
+		}
+		cleanName = &trimmed
+	}
+
+	var cleanTags *[]string
+	if tags != nil {
+		normalized, err := normalizeTags(*tags)
+		if err != nil {
+			return Session{}, err
+		}
+		cleanTags = &normalized
+	}
+
+	if cleanName == nil && cleanTags == nil {
+		return Session{}, fmt.Errorf("%w: nothing to update", ErrValidation)
+	}
+	return s.repo.UpdateMeta(ctx, id, cleanName, cleanTags)
+}
+
+// Delete permanently removes a meeting session together with its cascade-owned
+// chat, transcript and participant records. The caller purges the session's
+// recordings beforehand. It returns ErrNotFound for an unknown id.
+func (s *Service) Delete(ctx context.Context, id uuid.UUID) error {
+	return s.repo.Delete(ctx, id)
+}
+
+// normalizeTags trims each tag, drops blanks, de-duplicates case-insensitively
+// (keeping the first spelling) and enforces the per-tag and total caps. The
+// result is always non-nil so an empty input clears the tag set.
+func normalizeTags(tags []string) ([]string, error) {
+	out := make([]string, 0, len(tags))
+	seen := make(map[string]struct{}, len(tags))
+	for _, raw := range tags {
+		tag := strings.TrimSpace(raw)
+		if tag == "" {
+			continue
+		}
+		if len([]rune(tag)) > maxTagRunes {
+			return nil, fmt.Errorf("%w: a tag must be at most %d characters", ErrValidation, maxTagRunes)
+		}
+		key := strings.ToLower(tag)
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, tag)
+	}
+	if len(out) > maxTags {
+		return nil, fmt.Errorf("%w: at most %d tags are allowed", ErrValidation, maxTags)
+	}
+	return out, nil
+}
+
 // HasLiveByRoom reports whether a room currently has a live session.
 func (s *Service) HasLiveByRoom(ctx context.Context, roomID uuid.UUID) (bool, error) {
 	return s.repo.HasLiveByRoom(ctx, roomID)
+}
+
+// ListLiveStartedBefore returns every live session older than the given
+// instant — the input to the sweeper that closes meetings whose LiveKit room
+// emptied without firing a room_finished webhook.
+func (s *Service) ListLiveStartedBefore(ctx context.Context, before time.Time) ([]Session, error) {
+	return s.repo.ListLiveStartedBefore(ctx, before)
 }
 
 // ListByCompany returns a page of a company's meeting sessions matching the
@@ -86,6 +162,7 @@ func (s *Service) ListByCompany(ctx context.Context, companyID uuid.UUID, f Filt
 	query := Filter{
 		RoomID:        f.RoomID,
 		Status:        f.Status,
+		Search:        f.Search,
 		From:          f.From,
 		To:            f.To,
 		MinDurationMS: f.MinDurationMS,

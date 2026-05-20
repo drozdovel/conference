@@ -12,8 +12,8 @@ interface NavItem {
 }
 
 const NAV_ITEMS: NavItem[] = [
-  { to: '/rooms', label: 'Rooms', icon: Video },
-  { to: '/settings', label: 'Settings', icon: Settings },
+  { to: '/rooms', label: 'Комнаты', icon: Video },
+  { to: '/settings', label: 'Настройки', icon: Settings },
 ]
 
 /** AppSidebar is the persistent left navigation for authenticated pages. */
@@ -66,7 +66,7 @@ export function AppSidebar() {
           ) : (
             <div className="flex-1" />
           )}
-          <Button variant="ghost" size="icon" onClick={onSignOut} title="Sign out">
+          <Button variant="ghost" size="icon" onClick={onSignOut} title="Выйти">
             <LogOut className="h-4 w-4" />
           </Button>
         </div>

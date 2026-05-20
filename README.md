@@ -41,6 +41,8 @@ key prefixes — so a room is identifiable across all three systems.
 - Go 1.26+
 - Node.js 20+ / npm
 - Docker + Docker Compose (for Postgres, Redis, LiveKit, egress)
+- ffmpeg — strips silence from recordings before transcription; if absent,
+  transcription still runs but its accuracy drops sharply
 
 ## Quick start
 
@@ -70,6 +72,7 @@ All backend settings come from environment variables (see `.env.example`):
 | `HTTP_ADDR` | API listen address (default `:8080`) |
 | `CORS_ORIGINS` | Comma-separated SPA origins allowed by CORS |
 | `DATABASE_URL` | Postgres connection string |
+| `DATABASE_MAX_CONNS` | Per-process Postgres pool size; tune for replica count / PgBouncer |
 | `JWT_SECRET` | Signs user session JWTs (32+ random chars) |
 | `LIVEKIT_API_URL` | Server-side LiveKit endpoint |
 | `LIVEKIT_WS_URL` | Public signaling URL handed to browsers |
@@ -103,24 +106,34 @@ Beyond the 12-hour session JWT the SPA uses, the admin panel can mint
 carries a role, can optionally expire, and is revocable; the secret (prefix
 `cft_`) is shown once and stored only as a SHA-256 hash.
 
-`cmd/mcp` is an [MCP](https://modelcontextprotocol.io) server that exposes the
-admin API to Claude Code as tools — add users, create rooms, list past meeting
-sessions for a date range, inspect recordings and transcripts.
+The API server also exposes an [MCP](https://modelcontextprotocol.io) endpoint
+at `/mcp` (built in `internal/mcpserver`) — it surfaces the admin API to Claude
+Code as tools: add users, create rooms, list past meeting sessions for a date
+range, inspect recordings and transcripts. No separate process or port.
 
-```sh
-make mcp-build                                   # builds bin/mcp
-export CONFERENCE_API_TOKEN=cft_...              # a token minted in the SPA
-export CONFERENCE_API_URL=http://localhost:8080  # optional; this is the default
+It is a Streamable-HTTP MCP service and holds no credential of its own. Point
+Claude Code at it with an `.mcp.json` that carries an API token (minted in the
+SPA, Settings → API tokens) in the `Authorization` header:
+
+```json
+{
+  "mcpServers": {
+    "conference": {
+      "type": "http",
+      "url": "http://localhost:8080/mcp",
+      "headers": { "Authorization": "Bearer cft_..." }
+    }
+  }
+}
 ```
 
-`.mcp.json` in the repo root registers the server for Claude Code; it reads
-`CONFERENCE_API_TOKEN` from the environment, so the secret is never committed.
+The token rides in the header on every request and is never stored on the
+server. The admin panel (Settings → API tokens) shows this same snippet.
 
 ## Project layout
 
 ```
 cmd/server/        entrypoint, graceful shutdown
-cmd/mcp/           MCP server: admin API exposed to Claude Code over stdio
 internal/config/   env loading + validation
 internal/database/ pgx pool, embedded SQL migrations
 internal/companies/company (tenant) model, repository, service
@@ -131,6 +144,7 @@ internal/recording/recording model, repository, orchestration service
 internal/livekit/  room service client, join tokens, egress
 internal/storage/  S3 presigner (minio-go)
 internal/api/      chi router, handlers, auth, webhook receiver, OpenAPI spec
+internal/mcpserver/MCP endpoint mounted at /mcp: admin API exposed as tools
 deployments/       livekit.yaml, egress.yaml
 web/               React 19 + Vite + Tailwind v4 SPA
 ```
@@ -141,11 +155,11 @@ web/               React 19 + Vite + Tailwind v4 SPA
 | --- | --- |
 | `make run` | Run the API server (applies migrations on startup) |
 | `make build` | Build the API binary to `bin/server` |
-| `make mcp-build` | Build the MCP server binary to `bin/mcp` |
 | `make migrate` | Apply DB migrations and exit |
 | `make tidy` | `go mod tidy` |
 | `make docker-up` / `docker-down` / `docker-logs` | Manage infra |
 | `make web-dev` / `web-build` | Frontend dev server / production build |
+| `make e2e-api` | Start local infra + API and run the basic HTTP API e2e flow |
 
 ## Production notes
 
@@ -154,5 +168,7 @@ web/               React 19 + Vite + Tailwind v4 SPA
   API origin.
 - LiveKit and egress need a publicly reachable signaling URL and UDP ports;
   the bundled compose file is for local development only.
-- Scale by running multiple stateless API instances and additional egress
-  workers; LiveKit coordinates through Redis.
+- Scale by running multiple API instances and additional egress workers;
+  LiveKit coordinates through Redis. Database migrations take a Postgres
+  advisory lock, and transcription jobs are claimed through Postgres so multiple
+  API replicas can run the background worker safely.

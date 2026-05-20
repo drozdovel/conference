@@ -37,15 +37,20 @@ func (s *Server) handlePublicRoom(w http.ResponseWriter, r *http.Request) {
 		Slug:             room.Slug,
 		Name:             room.Name,
 		Description:      room.Description,
-		Type:             string(room.Type),
 		RequiresPassword: room.Password != "",
 		WaitingRoom:      room.WaitingRoom,
 	})
 }
 
-// handleJoin handles a public room join. A wrong password is rejected; a room
-// with its waiting room enabled parks the guest in the lobby; otherwise a
-// guest LiveKit token is issued straight away.
+// handleJoin handles a public room join through the single room link.
+//
+// What the joiner typed in the password field is the only thing that decides
+// host vs. guest: the room's correct password admits them straight away as a
+// host; a blank password makes them a guest; a wrong (non-empty, incorrect)
+// password is rejected so they can retry.
+//
+// A guest is parked in the waiting room when the room has one enabled,
+// otherwise a guest token is issued at once.
 func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	var req joinRequest
 	if !decodeJSON(w, r, &req) {
@@ -62,68 +67,49 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if room.Password != "" &&
-		subtle.ConstantTimeCompare([]byte(req.Password), []byte(room.Password)) != 1 {
-		writeError(w, http.StatusForbidden, "incorrect room password")
-		return
-	}
-
-	if room.WaitingRoom {
-		request, err := s.lobby.Create(r.Context(), room.ID, name)
-		if err != nil {
-			s.log.Error("create lobby request", "err", err, "room", room.ID)
-			writeError(w, http.StatusInternalServerError, "could not enter the waiting room")
-			return
+	// A non-empty password is checked against the room's: a match admits the
+	// joiner as a host, a mismatch is rejected so they can retry.
+	if password := strings.TrimSpace(req.Password); room.Password != "" && password != "" {
+		if subtle.ConstantTimeCompare([]byte(password), []byte(room.Password)) == 1 {
+			s.admit(w, r, room, name, true)
+		} else {
+			writeError(w, http.StatusForbidden, "incorrect room password")
 		}
-		writeJSON(w, http.StatusOK, joinResultResponse{
-			Status:    "waiting",
-			RequestID: request.ID.String(),
-		})
 		return
 	}
 
-	join, ok := s.buildJoinResponse(w, r.Context(), room, name, false)
+	// No password given — a guest: parked in the waiting room when the room
+	// has one, otherwise admitted straight away.
+	if room.WaitingRoom {
+		s.parkInLobby(w, r, room, name)
+		return
+	}
+	s.admit(w, r, room, name, false)
+}
+
+// admit issues a LiveKit token for an immediate join and writes the "admitted"
+// result. It writes its own error response on failure.
+func (s *Server) admit(w http.ResponseWriter, r *http.Request, room rooms.Room, name string, host bool) {
+	join, ok := s.buildJoinResponse(w, r.Context(), room, name, host)
 	if !ok {
 		return
 	}
 	writeJSON(w, http.StatusOK, joinResultResponse{Status: "admitted", Join: &join})
 }
 
-// handleHostToken issues a host LiveKit token (RoomAdmin) — admin only.
-func (s *Server) handleHostToken(w http.ResponseWriter, r *http.Request) {
-	id, ok := uuidParam(w, r, "id")
-	if !ok {
-		return
-	}
-	var req joinRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		name = "Host"
-	}
-	if len([]rune(name)) > maxDisplayNameRunes {
-		writeError(w, http.StatusBadRequest, "name too long")
-		return
-	}
-
-	room, err := s.rooms.GetByID(r.Context(), s.identityOf(r).CompanyID, id)
-	if errors.Is(err, rooms.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "room not found")
-		return
-	}
+// parkInLobby records a pending waiting-room request for a guest and writes the
+// "waiting" result. It writes its own error response on failure.
+func (s *Server) parkInLobby(w http.ResponseWriter, r *http.Request, room rooms.Room, name string) {
+	request, err := s.lobby.Create(r.Context(), room.ID, name)
 	if err != nil {
-		s.log.Error("get room by id", "err", err)
-		writeError(w, http.StatusInternalServerError, "could not load room")
+		s.log.Error("create lobby request", "err", err, "room", room.ID)
+		writeError(w, http.StatusInternalServerError, "could not enter the waiting room")
 		return
 	}
-
-	join, ok := s.buildJoinResponse(w, r.Context(), room, name, true)
-	if !ok {
-		return
-	}
-	writeJSON(w, http.StatusOK, join)
+	writeJSON(w, http.StatusOK, joinResultResponse{
+		Status:    "waiting",
+		RequestID: request.ID.String(),
+	})
 }
 
 // activeRoomBySlug loads a room by its URL slug for the public join path,
@@ -174,15 +160,38 @@ func (s *Server) buildJoinResponse(w http.ResponseWriter, ctx context.Context, r
 		return joinResponse{}, false
 	}
 
-	return joinResponse{
+	chatToken, err := s.mintRoomChatToken(room.Slug, identity, displayName)
+	if err != nil {
+		s.log.Error("mint room-chat token", "err", err, "room", room.ID)
+		writeError(w, http.StatusInternalServerError, "could not create chat session")
+		return joinResponse{}, false
+	}
+
+	resp := joinResponse{
 		Token:       token,
 		WSURL:       s.lk.WSURL(),
 		RoomName:    room.Slug,
 		RoomTitle:   room.Name,
 		Identity:    identity,
 		DisplayName: displayName,
+		ChatToken:   chatToken,
 		IsHost:      host,
-	}, true
+	}
+
+	// A host needs a room-scoped credential to reach the host-control API: a
+	// password-host has no company session, so one is minted here.
+	if host {
+		hostToken, err := s.mintRoomHostToken(room.ID)
+		if err != nil {
+			s.log.Error("mint room-host token", "err", err, "room", room.ID)
+			writeError(w, http.StatusInternalServerError, "could not create host session")
+			return joinResponse{}, false
+		}
+		resp.RoomID = room.ID.String()
+		resp.HostToken = hostToken
+	}
+
+	return resp, true
 }
 
 // handleLobbyPoll lets a waiting guest poll their lobby request. While the

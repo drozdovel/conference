@@ -2,6 +2,7 @@ package transcription
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -21,6 +22,11 @@ const (
 	filesReadyInterval = 4 * time.Second
 	// Overall budget for one transcription job.
 	jobTimeout = 30 * time.Minute
+	// Worker lease: processing jobs whose updated_at is older than this are
+	// considered abandoned and can be claimed by another API replica.
+	processingLease     = 3 * time.Minute
+	processingHeartbeat = time.Minute
+	workerIdleInterval  = 5 * time.Second
 )
 
 // Participants resolves a meeting's participant identities to the display names
@@ -66,78 +72,120 @@ func (s *Service) ByRoomSession(ctx context.Context, roomSessionID uuid.UUID) (T
 	return s.repo.ByRoomSession(ctx, roomSessionID)
 }
 
-// TranscribeRoomSession kicks off transcription for a finished meeting in the
-// background. It is a no-op when transcription is not configured.
-func (s *Service) TranscribeRoomSession(roomSessionID uuid.UUID) {
+// TranscribeRoomSession enqueues transcription for a finished meeting. It is a
+// no-op when transcription is not configured; configured jobs are claimed by
+// RunWorker from any API replica through PostgreSQL row locking.
+func (s *Service) TranscribeRoomSession(ctx context.Context, roomSessionID uuid.UUID) error {
+	if !s.Enabled() {
+		return nil
+	}
+	if _, err := s.repo.Enqueue(ctx, roomSessionID, s.client.Model()); err != nil {
+		return err
+	}
+	return nil
+}
+
+// RunWorker claims and processes queued transcription jobs until ctx is
+// cancelled. Multiple API replicas can run this loop safely: ClaimNext uses
+// FOR UPDATE SKIP LOCKED and processing jobs are leased through updated_at.
+func (s *Service) RunWorker(ctx context.Context) {
 	if !s.Enabled() {
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), jobTimeout)
-		defer cancel()
-		if err := s.run(ctx, roomSessionID); err != nil {
-			s.log.Error("transcription job failed", "err", err, "roomSession", roomSessionID)
+	for {
+		worked, err := s.processNext(ctx)
+		if err != nil {
+			s.log.Error("transcription worker", "err", err)
 		}
-	}()
+		if worked {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(workerIdleInterval):
+		}
+	}
 }
 
-func (s *Service) run(ctx context.Context, roomSessionID uuid.UUID) error {
-	files, err := s.waitForAudio(ctx, roomSessionID)
+func (s *Service) processNext(ctx context.Context) (bool, error) {
+	staleBefore := time.Now().Add(-processingLease)
+	transcript, err := s.repo.ClaimNext(ctx, staleBefore)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
 	if err != nil {
+		return false, err
+	}
+
+	jobCtx, cancel := context.WithTimeout(context.Background(), jobTimeout)
+	defer cancel()
+	stopHeartbeat := s.startHeartbeat(jobCtx, transcript.ID)
+	err = s.run(jobCtx, transcript)
+	stopHeartbeat()
+	if err != nil {
+		s.log.Error("transcription job failed", "err", err, "roomSession", transcript.RoomSessionID)
+	}
+	return true, nil
+}
+
+func (s *Service) startHeartbeat(ctx context.Context, transcriptID uuid.UUID) func() {
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(processingHeartbeat)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-done:
+				return
+			case <-ticker.C:
+				if err := s.repo.TouchProcessing(context.Background(), transcriptID); err != nil {
+					s.log.Warn("transcription heartbeat failed", "err", err, "transcript", transcriptID)
+				}
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
+func (s *Service) run(ctx context.Context, transcript Transcript) error {
+	files, err := s.waitForAudio(ctx, transcript.RoomSessionID)
+	if err != nil {
+		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, truncate(err.Error(), 500))
 		return err
 	}
 	if len(files) == 0 {
 		s.log.Info("transcription skipped — no participant audio",
-			"roomSession", roomSessionID)
+			"roomSession", transcript.RoomSessionID)
+		if err := s.repo.SetStatus(ctx, transcript.ID, StatusComplete, ""); err != nil {
+			return fmt.Errorf("finalize empty transcript: %w", err)
+		}
 		return nil
 	}
 
-	transcript, err := s.repo.Upsert(ctx, roomSessionID, s.client.Model())
+	names := s.participantNames(ctx, transcript.RoomSessionID)
+	segments, transcribed, err := s.transcribeFiles(ctx, files, names)
 	if err != nil {
-		return err
-	}
-
-	names := s.participantNames(ctx, roomSessionID)
-	segments, err := s.transcribeFiles(ctx, files, names)
-	if err != nil {
-		_ = s.repo.SetStatus(ctx, transcript.ID, StatusFailed, truncate(err.Error(), 500))
+		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, truncate(err.Error(), 500))
 		return err
 	}
 	if err := s.repo.ReplaceSegments(ctx, transcript.ID, segments); err != nil {
-		_ = s.repo.SetStatus(ctx, transcript.ID, StatusFailed, "could not store transcript")
+		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, "could not store transcript")
 		return fmt.Errorf("store segments: %w", err)
 	}
 	if err := s.repo.SetStatus(ctx, transcript.ID, StatusComplete, ""); err != nil {
 		return fmt.Errorf("finalize transcript: %w", err)
 	}
-	s.log.Info("transcription complete", "roomSession", roomSessionID,
+	s.log.Info("transcription complete", "roomSession", transcript.RoomSessionID,
 		"files", len(files), "segments", len(segments))
 
-	s.cleanupAudio(ctx, files)
+	// Per-participant audio exists only as transcription input. Now that the
+	// transcript is stored, drop it so storage does not grow without bound;
+	// the composite video recording is kept.
+	s.purgeParticipantAudio(ctx, transcribed)
 	return nil
-}
-
-// cleanupAudio discards the per-participant audio files now that the transcript
-// is saved: they exist only as transcription input, while the composite video
-// is kept as the meeting's recording. Failures are logged but never fail the
-// job — the transcript itself is already persisted. When dropping the storage
-// object fails the DB row is left in place so the two stay consistent and a
-// later re-transcribe can retry.
-func (s *Service) cleanupAudio(ctx context.Context, files []recording.File) {
-	deleted := 0
-	for _, f := range files {
-		if err := s.s3.Delete(ctx, f.S3Key); err != nil {
-			s.log.Warn("delete transcribed audio from storage",
-				"err", err, "key", f.S3Key)
-			continue
-		}
-		if err := s.recordings.DeleteParticipantAudioFile(ctx, f.ID); err != nil {
-			s.log.Warn("delete transcribed audio record", "err", err, "file", f.ID)
-			continue
-		}
-		deleted++
-	}
-	s.log.Info("transcribed audio cleaned up", "deleted", deleted, "total", len(files))
 }
 
 // waitForAudio collects a meeting's participant-audio files once their egresses
@@ -212,15 +260,17 @@ func resolveName(names map[string]string, f recording.File) string {
 }
 
 // transcribeFiles transcribes each participant's audio in parallel and merges
-// every utterance onto one meeting timeline.
-func (s *Service) transcribeFiles(ctx context.Context, files []recording.File, names map[string]string) ([]Segment, error) {
+// every utterance onto one meeting timeline. It also returns the files that
+// transcribed without error, so their now-redundant audio can be purged.
+func (s *Service) transcribeFiles(ctx context.Context, files []recording.File, names map[string]string) ([]Segment, []recording.File, error) {
 	origin := earliestStart(files)
 
 	var (
-		mu       sync.Mutex
-		segments []Segment
-		firstErr error
-		wg       sync.WaitGroup
+		mu          sync.Mutex
+		segments    []Segment
+		transcribed []recording.File
+		firstErr    error
+		wg          sync.WaitGroup
 	)
 	for _, f := range files {
 		wg.Add(1)
@@ -239,6 +289,7 @@ func (s *Service) transcribeFiles(ctx context.Context, files []recording.File, n
 				return
 			}
 			segments = append(segments, fileSegments...)
+			transcribed = append(transcribed, f)
 		}(f)
 	}
 	wg.Wait()
@@ -246,7 +297,7 @@ func (s *Service) transcribeFiles(ctx context.Context, files []recording.File, n
 	// Surface an error only when nothing could be transcribed; a partial
 	// result (some participants succeeded) is still worth keeping.
 	if len(segments) == 0 && firstErr != nil {
-		return nil, firstErr
+		return nil, nil, firstErr
 	}
 	sort.SliceStable(segments, func(i, j int) bool {
 		if segments[i].StartMS != segments[j].StartMS {
@@ -254,7 +305,7 @@ func (s *Service) transcribeFiles(ctx context.Context, files []recording.File, n
 		}
 		return segments[i].EndMS < segments[j].EndMS
 	})
-	return segments, nil
+	return segments, transcribed, nil
 }
 
 func (s *Service) transcribeFile(ctx context.Context, f recording.File, origin time.Time, names map[string]string) ([]Segment, error) {
@@ -262,13 +313,63 @@ func (s *Service) transcribeFile(ctx context.Context, f recording.File, origin t
 	if err != nil {
 		return nil, fmt.Errorf("download audio: %w", err)
 	}
-	result, err := s.client.Transcribe(ctx, audioFilename(f.S3Key), audio)
+
+	// Per-participant tracks are mostly silence; strip it so Whisper does not
+	// abandon a 30-second decoding window on its silent lead-in (see audio.go).
+	filename := audioFilename(f.S3Key)
+	var regions []speechRegion
+	trimmed, trimRegions, err := stripSilence(ctx, audio)
+	switch {
+	case errors.Is(err, errNoSpeech):
+		s.log.Info("transcription skipped — file has no speech",
+			"identity", f.ParticipantIdentity, "key", f.S3Key)
+		return nil, nil
+	case err != nil:
+		s.log.Warn("silence strip failed; transcribing original audio",
+			"err", err, "identity", f.ParticipantIdentity, "key", f.S3Key)
+	default:
+		audio, regions, filename = trimmed, trimRegions, wavFilename(filename)
+	}
+
+	result, err := s.client.Transcribe(ctx, filename, audio)
 	if err != nil {
 		return nil, err
 	}
+	if result.Dropped > 0 {
+		s.log.Info("dropped hallucinated transcription segments",
+			"dropped", result.Dropped,
+			"identity", f.ParticipantIdentity, "key", f.S3Key)
+	}
+	return buildSegments(result, regions, f, origin, names), nil
+}
 
-	// Each file's clock is local to when its egress started; shift it onto
-	// the shared meeting timeline rooted at the earliest egress.
+// purgeParticipantAudio drops the per-participant audio of files that were
+// transcribed: it served only as transcription input, and keeping it would
+// grow S3 storage without bound. The S3 object is removed first so a partial
+// failure leaves a findable row rather than an orphaned object; the kind guard
+// on DeleteParticipantAudioFile keeps the composite video safe. Best-effort —
+// the transcript is already stored, so a failed cleanup is logged, not surfaced.
+func (s *Service) purgeParticipantAudio(ctx context.Context, files []recording.File) {
+	for _, f := range files {
+		if f.S3Key != "" {
+			if err := s.s3.Delete(ctx, f.S3Key); err != nil {
+				s.log.Warn("purge transcribed audio: storage delete failed",
+					"err", err, "key", f.S3Key, "file", f.ID)
+				continue
+			}
+		}
+		if err := s.recordings.DeleteParticipantAudioFile(ctx, f.ID); err != nil {
+			s.log.Warn("purge transcribed audio: row delete failed",
+				"err", err, "file", f.ID)
+		}
+	}
+}
+
+// buildSegments places a provider result onto the meeting timeline: each
+// utterance's timestamps are mapped from the silence-stripped clock back onto
+// the original recording, then shifted by the file's offset from the earliest
+// egress so every speaker shares one clock.
+func buildSegments(result Result, regions []speechRegion, f recording.File, origin time.Time, names map[string]string) []Segment {
 	offsetMS := fileStart(f).Sub(origin).Milliseconds()
 	if offsetMS < 0 {
 		offsetMS = 0
@@ -277,15 +378,20 @@ func (s *Service) transcribeFile(ctx context.Context, f recording.File, origin t
 	name := resolveName(names, f)
 	out := make([]Segment, 0, len(result.Utterances))
 	for _, u := range result.Utterances {
+		start := remapTime(regions, u.Start)
+		end := remapTime(regions, u.End)
+		if end < start {
+			end = start
+		}
 		out = append(out, Segment{
 			ParticipantIdentity: f.ParticipantIdentity,
 			ParticipantName:     name,
-			StartMS:             offsetMS + clampMS(u.Start),
-			EndMS:               offsetMS + clampMS(u.End),
+			StartMS:             offsetMS + clampMS(start),
+			EndMS:               offsetMS + clampMS(end),
 			Text:                u.Text,
 		})
 	}
-	return out, nil
+	return out
 }
 
 func earliestStart(files []recording.File) time.Time {

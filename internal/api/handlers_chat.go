@@ -22,6 +22,10 @@ func (s *Server) roomBySlug(w http.ResponseWriter, r *http.Request) (rooms.Room,
 		writeError(w, http.StatusInternalServerError, "could not load room")
 		return rooms.Room{}, false
 	}
+	if room.Status != rooms.StatusActive {
+		writeError(w, http.StatusNotFound, "room is no longer available")
+		return rooms.Room{}, false
+	}
 	return room, true
 }
 
@@ -40,8 +44,19 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	chatID, ok := roomChatFrom(r.Context())
+	if !ok || chatID.RoomSlug != room.Slug {
+		writeError(w, http.StatusUnauthorized, "invalid chat credentials")
+		return
+	}
+	if _, err := s.lk.GetParticipant(r.Context(), room.Slug, chatID.Identity); err != nil {
+		s.log.Warn("chat participant not live", "err", err, "room", room.Slug, "identity", chatID.Identity)
+		writeError(w, http.StatusUnauthorized, "participant is not in the room")
+		return
+	}
+
 	msg, err := s.sessions.PostMessage(r.Context(), room.ID, room.Slug,
-		req.Identity, req.Name, req.Body)
+		chatID.Identity, chatID.Name, req.Body)
 	if errors.Is(err, session.ErrValidation) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

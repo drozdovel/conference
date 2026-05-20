@@ -3,6 +3,7 @@ package api
 
 import (
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/botassist/conference/internal/config"
 	lk "github.com/botassist/conference/internal/livekit"
 	"github.com/botassist/conference/internal/lobby"
+	"github.com/botassist/conference/internal/mcpserver"
+	"github.com/botassist/conference/internal/ratelimit"
 	"github.com/botassist/conference/internal/recording"
 	"github.com/botassist/conference/internal/rooms"
 	"github.com/botassist/conference/internal/session"
@@ -36,8 +39,11 @@ type Server struct {
 	lobby         *lobby.Service
 	lk            *lk.Client
 	s3            *storage.S3 // nil when recording is not configured
+	limiter       *ratelimit.Limiter
+	ready         func(*http.Request) error
 	log           *slog.Logger
 	webhookKP     auth.KeyProvider
+	mcpHandler    http.Handler
 }
 
 // NewServer constructs the HTTP server with its dependencies.
@@ -53,6 +59,8 @@ func NewServer(
 	lobbySvc *lobby.Service,
 	client *lk.Client,
 	s3 *storage.S3,
+	limiter *ratelimit.Limiter,
+	ready func(*http.Request) error,
 	log *slog.Logger,
 ) *Server {
 	return &Server{
@@ -67,8 +75,11 @@ func NewServer(
 		lobby:         lobbySvc,
 		lk:            client,
 		s3:            s3,
+		limiter:       limiter,
+		ready:         ready,
 		log:           log,
 		webhookKP:     auth.NewSimpleKeyProvider(cfg.LiveKit.APIKey, cfg.LiveKit.APISecret),
+		mcpHandler:    mcpserver.NewHandler(loopbackURL(cfg.HTTPAddr)),
 	}
 }
 
@@ -89,6 +100,22 @@ func (s *Server) Handler() http.Handler {
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, messageResponse{Message: "ok"})
 	})
+	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if s.ready != nil {
+			if err := s.ready(r); err != nil {
+				s.log.Warn("readiness failed", "err", err)
+				writeError(w, http.StatusServiceUnavailable, "not ready")
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, messageResponse{Message: "ok"})
+	})
+
+	// MCP endpoint — the admin API exposed to MCP clients (e.g. Claude Code) as
+	// tools. Authenticated per request by an "Authorization: Bearer" API token,
+	// not a session JWT. It sits at the root, beside /healthz, so its address
+	// stays a bare origin + /mcp.
+	r.Handle("/mcp", s.mcpHandler)
 
 	// Every HTTP endpoint is versioned under /api/v1. Bump the prefix for a
 	// breaking change rather than mutating routes in place.
@@ -98,17 +125,34 @@ func (s *Server) Handler() http.Handler {
 		r.Get("/docs", s.handleDocs)
 
 		// Public endpoints.
-		r.Post("/auth/register", s.handleRegister)
-		r.Post("/auth/login", s.handleLogin)
+		r.With(s.rateLimit("auth:register", 10, time.Minute)).Post("/auth/register", s.handleRegister)
+		r.With(s.rateLimit("auth:login", 20, time.Minute)).Post("/auth/login", s.handleLogin)
 		r.With(s.requireAuth).Get("/auth/me", s.handleMe)
 		r.Get("/rooms/{slug}", s.handlePublicRoom)
-		r.Post("/rooms/{slug}/join", s.handleJoin)
-		r.Get("/rooms/{slug}/lobby/{requestId}", s.handleLobbyPoll)
+		r.With(s.rateLimit("rooms:join", 30, time.Minute)).Post("/rooms/{slug}/join", s.handleJoin)
+		r.With(s.rateLimit("rooms:lobby-poll", 180, time.Minute)).Get("/rooms/{slug}/lobby/{requestId}", s.handleLobbyPoll)
 		r.Get("/rooms/{slug}/messages", s.handleListMessages)
-		r.Post("/rooms/{slug}/messages", s.handlePostMessage)
+		r.With(s.rateLimit("rooms:chat", 120, time.Minute), s.requireRoomChat).Post("/rooms/{slug}/messages", s.handlePostMessage)
 
-		// LiveKit webhook — authenticated by request signature, not session JWT.
-		r.Post("/livekit/webhook", s.handleWebhook)
+		// Media-server webhook — authenticated by request signature, not session JWT.
+		r.Post("/media/webhook", s.handleWebhook)
+
+		// Room-host control — authorized by a room-scoped host token issued to
+		// a joiner who supplied the room password, not a company session. The
+		// room is carried in the token, so these routes take no {id} param.
+		r.Route("/host", func(r chi.Router) {
+			r.Use(s.requireRoomHost)
+			r.Get("/lobby", s.handleListLobby)
+			r.Post("/lobby/{requestId}/admit", s.handleAdmitLobby)
+			r.Post("/lobby/{requestId}/deny", s.handleDenyLobby)
+			r.Get("/participants", s.handleListParticipants)
+			r.Post("/participants/{identity}/mute", s.handleMuteParticipant)
+			r.Post("/participants/{identity}/remove", s.handleRemoveParticipant)
+			r.Get("/recording/active", s.handleActiveRecording)
+			r.Post("/recording/stop", s.handleStopRecording)
+			r.Get("/session", s.handleGetHostSession)
+			r.Patch("/session", s.handleUpdateHostSession)
+		})
 
 		// Authenticated endpoints — require a valid session JWT or API token.
 		r.Route("/admin", func(r chi.Router) {
@@ -137,7 +181,6 @@ func (s *Server) Handler() http.Handler {
 			r.Patch("/rooms/{id}", s.handleUpdateRoom)
 			r.Delete("/rooms/{id}", s.handleArchiveRoom)
 			r.Post("/rooms/{id}/reactivate", s.handleReactivateRoom)
-			r.Post("/rooms/{id}/host-token", s.handleHostToken)
 
 			r.Get("/rooms/{id}/participants", s.handleListParticipants)
 			r.Post("/rooms/{id}/participants/{identity}/mute", s.handleMuteParticipant)
@@ -158,9 +201,22 @@ func (s *Server) Handler() http.Handler {
 			r.Get("/sessions", s.handleListCompanySessions)
 			r.Get("/rooms/{id}/sessions", s.handleListSessions)
 			r.Get("/sessions/{sessionId}", s.handleGetSession)
+			r.Patch("/sessions/{sessionId}", s.handleUpdateSession)
+			r.Delete("/sessions/{sessionId}", s.handleDeleteSession)
 			r.Post("/sessions/{sessionId}/transcribe", s.handleTranscribeSession)
 		})
 	})
 
 	return r
+}
+
+// loopbackURL turns the API listen address into an origin the in-process MCP
+// handler calls back on. The MCP handler is a thin client of /api/v1, looping
+// back to this same server over localhost.
+func loopbackURL(httpAddr string) string {
+	_, port, err := net.SplitHostPort(httpAddr)
+	if err != nil || port == "" {
+		port = "8080"
+	}
+	return "http://127.0.0.1:" + port
 }

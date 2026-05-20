@@ -4,26 +4,27 @@ import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 
-// The MCP binary calls the Conference API directly, so it needs a reachable
-// base URL. A dev build serves the SPA from Vite while the API listens on
-// :8080; a production build is served from the API's own origin.
+// The MCP endpoint and the HTTP API share one server: in dev that is :8080, in
+// production the app's own origin. The MCP service is reachable at /mcp and the
+// Swagger reference at /api/v1/docs on that same origin.
 const apiBaseUrl = import.meta.env.DEV
   ? 'http://localhost:8080'
   : window.location.origin
 
+const mcpUrl = `${apiBaseUrl}/mcp`
 const docsUrl = `${apiBaseUrl}/api/v1/docs`
 
-// The .mcp.json Claude Code reads to launch the server. Built from an object so
-// the literal ${CONFERENCE_API_TOKEN} placeholder survives untouched — the
-// secret stays in the environment, never in the file.
+// The .mcp.json fragment Claude Code reads to reach the MCP service. The token
+// is a literal placeholder the user replaces — it rides in the Authorization
+// header on every request and is never stored on the server.
 const mcpConfig = JSON.stringify(
   {
     mcpServers: {
       conference: {
-        command: './bin/mcp',
-        env: {
-          CONFERENCE_API_URL: apiBaseUrl,
-          CONFERENCE_API_TOKEN: '${CONFERENCE_API_TOKEN}',
+        type: 'http',
+        url: mcpUrl,
+        headers: {
+          Authorization: 'Bearer cft_ВАШ_ТОКЕН',
         },
       },
     },
@@ -41,9 +42,8 @@ function Code({ children }: { children: ReactNode }) {
   )
 }
 
-/** McpConnectGuide is a collapsible cheat-sheet: how to point Claude Code's MCP
- *  server at this company with a token minted above, plus the API address and a
- *  link to the Swagger reference. */
+/** McpConnectGuide is a collapsible cheat-sheet: how to point Claude Code at
+ *  the MCP service with a token minted above, plus a link to the API reference. */
 export function McpConnectGuide() {
   const [open, setOpen] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -52,9 +52,9 @@ export function McpConnectGuide() {
     try {
       await navigator.clipboard.writeText(mcpConfig)
       setCopied(true)
-      toast.success('.mcp.json snippet copied')
+      toast.success('Фрагмент .mcp.json скопирован')
     } catch {
-      toast.error('Could not copy — select the snippet and copy it manually')
+      toast.error('Не удалось скопировать — выделите фрагмент и скопируйте вручную')
     }
   }
 
@@ -69,14 +69,15 @@ export function McpConnectGuide() {
         <ChevronRight
           className={cn('h-4 w-4 transition-transform', open && 'rotate-90')}
         />
-        Connecting from Claude Code
+        Подключение из Claude Code
       </button>
 
       {open ? (
         <div className="mt-3 flex flex-col gap-3 pl-6 text-sm text-muted-foreground">
           <p>
-            Build the MCP server once with <Code>make mcp-build</Code>, then register it
-            for Claude Code in a <Code>.mcp.json</Code> at your repository root:
+            MCP-сервер работает как HTTP-сервис — ничего собирать или запускать
+            локально не нужно. Добавьте его в конфигурацию MCP Claude Code —
+            файл <Code>.mcp.json</Code> в корне проекта:
           </p>
 
           <div className="relative">
@@ -95,14 +96,19 @@ export function McpConnectGuide() {
           </div>
 
           <p>
-            Export a token created above as <Code>CONFERENCE_API_TOKEN</Code> in your
-            shell, then restart Claude Code — the <Code>conference</Code> tools load
-            automatically.
+            Замените <Code>cft_ВАШ_ТОКЕН</Code> на токен, созданный выше. Токен
+            передаётся в заголовке каждого запроса и на сервере не хранится — не
+            сохраняйте файл с реальным токеном в репозитории.
+          </p>
+
+          <p>
+            После этого перезапустите Claude Code — инструменты
+            <Code>conference</Code> загрузятся автоматически.
           </p>
 
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span>MCP reaches this server at</span>
-            <Code>{apiBaseUrl}</Code>
+            <span>MCP-сервис доступен по адресу</span>
+            <Code>{mcpUrl}</Code>
           </p>
 
           <a
@@ -112,7 +118,7 @@ export function McpConnectGuide() {
             className="inline-flex w-fit items-center gap-1.5 text-primary transition-colors hover:underline"
           >
             <ExternalLink className="h-3.5 w-3.5" />
-            Open the API reference (Swagger)
+            Открыть справочник API (Swagger)
           </a>
         </div>
       ) : null}

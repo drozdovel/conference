@@ -31,13 +31,13 @@ export function formatDuration(ms: number): string {
 /** formatDateTime renders an ISO timestamp in the local locale. */
 export function formatDateTime(iso?: string): string {
   if (!iso) return '—'
-  return new Date(iso).toLocaleString()
+  return new Date(iso).toLocaleString('ru-RU')
 }
 
 /** formatTime renders an ISO timestamp as a local clock time. */
 export function formatTime(iso?: string): string {
   if (!iso) return '—'
-  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  return new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
 }
 
 /** formatClock renders a millisecond offset as m:ss, including 0:00. */

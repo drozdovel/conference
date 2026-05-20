@@ -21,7 +21,7 @@ func (s *Server) handleListRooms(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, list)
 }
 
-// handleCreateRoom creates a conference or permanent room owned by the caller.
+// handleCreateRoom creates a room owned by the caller.
 func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 	var req createRoomRequest
 	if !decodeJSON(w, r, &req) {
@@ -33,7 +33,6 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 		OwnerID:         id.UserID,
 		Name:            req.Name,
 		Description:     req.Description,
-		Type:            rooms.Type(req.Type),
 		ScheduledAt:     req.ScheduledAt,
 		MaxParticipants: req.MaxParticipants,
 	})

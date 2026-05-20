@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const roomColumns = `id, slug, name, description, type, status,
+const roomColumns = `id, slug, name, description, status,
 	password, waiting_room, company_id, owner_id, scheduled_at, max_participants,
 	created_at, updated_at`
 
@@ -37,11 +37,11 @@ func NewRepository(pool *pgxpool.Pool) *Repository {
 func (r *Repository) Insert(ctx context.Context, room Room) (Room, error) {
 	row := r.pool.QueryRow(ctx, `
 		INSERT INTO rooms
-			(slug, name, description, type, status, password, waiting_room,
+			(slug, name, description, status, password, waiting_room,
 			 company_id, owner_id, scheduled_at, max_participants)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING `+roomColumns,
-		room.Slug, room.Name, room.Description, room.Type, room.Status,
+		room.Slug, room.Name, room.Description, room.Status,
 		room.Password, room.WaitingRoom,
 		nullUUID(room.CompanyID), nullUUID(room.OwnerID), room.ScheduledAt, room.MaxParticipants)
 	out, err := scanRoom(row)
@@ -80,6 +80,15 @@ func (r *Repository) List(ctx context.Context, companyID uuid.UUID) ([]Room, err
 func (r *Repository) GetByID(ctx context.Context, companyID, id uuid.UUID) (Room, error) {
 	row := r.pool.QueryRow(ctx,
 		`SELECT `+roomColumns+` FROM rooms WHERE id = $1 AND company_id = $2`, id, companyID)
+	return scanRoomOrNotFound(row)
+}
+
+// GetByIDUnscoped fetches a single room by primary key with no company scope.
+// It backs the room-host control path, where the caller is authorized by a
+// room-scoped host token rather than a company session.
+func (r *Repository) GetByIDUnscoped(ctx context.Context, id uuid.UUID) (Room, error) {
+	row := r.pool.QueryRow(ctx,
+		`SELECT `+roomColumns+` FROM rooms WHERE id = $1`, id)
 	return scanRoomOrNotFound(row)
 }
 
@@ -156,7 +165,7 @@ func scanRoom(row scanner) (Room, error) {
 	var room Room
 	var companyID, ownerID uuid.NullUUID
 	err := row.Scan(&room.ID, &room.Slug, &room.Name, &room.Description,
-		&room.Type, &room.Status, &room.Password, &room.WaitingRoom,
+		&room.Status, &room.Password, &room.WaitingRoom,
 		&companyID, &ownerID, &room.ScheduledAt,
 		&room.MaxParticipants, &room.CreatedAt, &room.UpdatedAt)
 	if err != nil {

@@ -67,6 +67,16 @@ func queryInt(w http.ResponseWriter, r *http.Request, name string, def int) (int
 	return n, true
 }
 
+// queryOptionalString returns a trimmed optional string query parameter, or
+// nil when it is missing or blank.
+func queryOptionalString(r *http.Request, name string) *string {
+	raw := strings.TrimSpace(r.URL.Query().Get(name))
+	if raw == "" {
+		return nil
+	}
+	return &raw
+}
+
 // queryOptionalInt parses an optional integer query parameter. A missing or
 // empty value yields (nil, true); a present but non-numeric value writes a 400
 // response and returns ok=false.

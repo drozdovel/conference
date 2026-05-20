@@ -18,6 +18,9 @@ interface Props {
   showHostToggle: boolean
   chatOpen: boolean
   unreadCount: number
+  hostPanelOpen: boolean
+  /** Guests waiting in the lobby — badged on the host-panel toggle. */
+  lobbyCount: number
   onToggleChat: () => void
   onToggleHostPanel: () => void
 }
@@ -27,6 +30,8 @@ export function ControlBar({
   showHostToggle,
   chatOpen,
   unreadCount,
+  hostPanelOpen,
+  lobbyCount,
   onToggleChat,
   onToggleHostPanel,
 }: Props) {
@@ -41,7 +46,7 @@ export function ControlBar({
     try {
       await action()
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Device action failed')
+      toast.error(err instanceof Error ? err.message : 'Не удалось выполнить действие с устройством')
     } finally {
       setBusy(false)
     }
@@ -54,7 +59,7 @@ export function ControlBar({
         size="icon"
         disabled={busy}
         onClick={() => guard(() => localParticipant.setMicrophoneEnabled(!isMicrophoneEnabled))}
-        title={isMicrophoneEnabled ? 'Mute' : 'Unmute'}
+        title={isMicrophoneEnabled ? 'Выключить микрофон' : 'Включить микрофон'}
       >
         {isMicrophoneEnabled ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
       </Button>
@@ -64,7 +69,7 @@ export function ControlBar({
         size="icon"
         disabled={busy}
         onClick={() => guard(() => localParticipant.setCameraEnabled(!isCameraEnabled))}
-        title={isCameraEnabled ? 'Stop camera' : 'Start camera'}
+        title={isCameraEnabled ? 'Выключить камеру' : 'Включить камеру'}
       >
         {isCameraEnabled ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
       </Button>
@@ -74,7 +79,7 @@ export function ControlBar({
         size="icon"
         disabled={busy}
         onClick={() => guard(() => localParticipant.setScreenShareEnabled(!isScreenShareEnabled))}
-        title={isScreenShareEnabled ? 'Stop sharing' : 'Share screen'}
+        title={isScreenShareEnabled ? 'Остановить демонстрацию' : 'Демонстрация экрана'}
       >
         <MonitorUp className="h-4 w-4" />
       </Button>
@@ -84,14 +89,14 @@ export function ControlBar({
           variant={chatOpen ? 'default' : 'secondary'}
           size="icon"
           onClick={onToggleChat}
-          title="Chat"
+          title="Чат"
         >
           <MessageSquare className="h-4 w-4" />
         </Button>
         {unreadCount > 0 && !chatOpen ? (
           <span
             className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold text-destructive-foreground"
-            aria-label={`${unreadCount} unread messages`}
+            aria-label={`Непрочитанных сообщений: ${unreadCount}`}
           >
             {unreadCount > 9 ? '9+' : unreadCount}
           </span>
@@ -99,19 +104,34 @@ export function ControlBar({
       </div>
 
       {showHostToggle ? (
-        <Button variant="secondary" size="icon" onClick={onToggleHostPanel} title="Host panel">
-          <Users className="h-4 w-4" />
-        </Button>
+        <div className="relative">
+          <Button
+            variant={hostPanelOpen ? 'default' : 'secondary'}
+            size="icon"
+            onClick={onToggleHostPanel}
+            title="Панель ведущего"
+          >
+            <Users className="h-4 w-4" />
+          </Button>
+          {lobbyCount > 0 && !hostPanelOpen ? (
+            <span
+              className="absolute -right-1.5 -top-1.5 flex h-5 min-w-5 items-center justify-center rounded-full bg-destructive px-1 text-[10px] font-semibold text-destructive-foreground"
+              aria-label={`Гостей в ожидании: ${lobbyCount}`}
+            >
+              {lobbyCount > 9 ? '9+' : lobbyCount}
+            </span>
+          ) : null}
+        </div>
       ) : null}
 
       <Button
         variant="destructive"
         onClick={() => room.disconnect()}
-        title="Leave"
+        title="Покинуть"
         className="ml-2"
       >
         <PhoneOff className="h-4 w-4" />
-        {isHost ? 'End for me' : 'Leave'}
+        {isHost ? 'Выйти' : 'Покинуть'}
       </Button>
     </footer>
   )

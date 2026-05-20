@@ -5,7 +5,7 @@ import {
   useTracks,
 } from '@livekit/components-react'
 import { Track } from 'livekit-client'
-import { Circle } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Circle } from 'lucide-react'
 import type { JoinResponse } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -13,28 +13,29 @@ import { VideoTile } from '@/components/room/VideoTile'
 import { ControlBar } from '@/components/room/ControlBar'
 import { ChatPanel } from '@/components/room/ChatPanel'
 import { HostPanel } from '@/components/room/HostPanel'
+import { SessionLabelButton } from '@/components/room/SessionLabelButton'
 import { useRecordingState } from '@/components/room/useRecordingState'
 import { useRoomChat } from '@/components/room/useRoomChat'
+import { useLobby } from '@/components/room/useLobby'
 import type { JoinOptions } from '@/components/room/PreJoin'
 
 interface Props {
   session: JoinResponse
   options: JoinOptions
-  hostRoomId: string | null
   onLeave: () => void
 }
 
-export function Conference({ session, options, hostRoomId, onLeave }: Props) {
+export function Conference({ session, options, onLeave }: Props) {
   const [left, setLeft] = useState(false)
 
   if (left) {
     return (
       <div className="flex min-h-screen flex-col items-center justify-center gap-4 px-6 text-center">
-        <h1 className="text-xl font-semibold tracking-tight">You left the room</h1>
+        <h1 className="text-xl font-semibold tracking-tight">Вы покинули комнату</h1>
         <p className="max-w-sm text-sm text-muted-foreground">
-          Thanks for joining “{session.roomTitle}”.
+          Спасибо за участие в «{session.roomTitle}».
         </p>
-        <Button onClick={onLeave}>Back to lobby</Button>
+        <Button onClick={onLeave}>Назад в зал ожидания</Button>
       </div>
     )
   }
@@ -46,28 +47,30 @@ export function Conference({ session, options, hostRoomId, onLeave }: Props) {
       connect
       audio={options.microphone}
       video={options.camera}
+      options={{ adaptiveStream: true, dynacast: true }}
       onDisconnected={() => setLeft(true)}
       className="flex h-screen flex-col bg-background"
     >
-      <Stage session={session} hostRoomId={hostRoomId} />
+      <Stage session={session} />
       <RoomAudioRenderer />
     </LiveKitRoom>
   )
 }
 
-function Stage({
-  session,
-  hostRoomId,
-}: {
-  session: JoinResponse
-  hostRoomId: string | null
-}) {
+function Stage({ session }: { session: JoinResponse }) {
+  // A host carries a room-scoped token that authorizes the /host control API;
+  // it is the single gate for the host panel and its toggle.
+  const hostToken = session.isHost ? session.hostToken : undefined
   const [hostPanelOpen, setHostPanelOpen] = useState(false)
   const [chatOpen, setChatOpen] = useState(false)
+  const [tilePage, setTilePage] = useState(0)
   const recording = useRecordingState()
   // Mounted unconditionally so incoming chat is never missed while the panel
   // is closed — it only counts unread messages and toasts a preview instead.
   const chat = useRoomChat(chatOpen, () => setChatOpen(true))
+  // Mounted unconditionally too, so a guest's arrival chimes and the waiting
+  // count updates even while the host panel is closed.
+  const lobby = useLobby(hostToken)
 
   const tracks = useTracks(
     [
@@ -76,6 +79,10 @@ function Stage({
     ],
     { onlySubscribed: false },
   )
+  const tilesPerPage = 16
+  const totalPages = Math.max(1, Math.ceil(tracks.length / tilesPerPage))
+  const page = Math.min(tilePage, totalPages - 1)
+  const visibleTracks = tracks.slice(page * tilesPerPage, (page + 1) * tilesPerPage)
 
   return (
     <>
@@ -83,29 +90,58 @@ function Stage({
         <div className="min-w-0">
           <h1 className="truncate text-sm font-medium">{session.roomTitle}</h1>
           <p className="text-xs text-muted-foreground">
-            {tracks.length} {tracks.length === 1 ? 'participant' : 'participants'}
+            {tracks.length} {tracks.length === 1 ? 'участник' : 'участников'}
           </p>
         </div>
-        {recording ? (
-          <span className="flex items-center gap-1.5 rounded-full bg-destructive/15 px-2.5 py-1 text-xs font-medium text-destructive">
-            <Circle className="h-2 w-2 animate-pulse fill-current" />
-            Recording
-          </span>
-        ) : null}
+        <div className="flex items-center gap-2">
+          {totalPages > 1 ? (
+            <div className="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="icon"
+                disabled={page === 0}
+                onClick={() => setTilePage((v) => Math.max(0, v - 1))}
+                title="Предыдущая страница участников"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </Button>
+              <span className="w-10 text-center text-xs text-muted-foreground">
+                {page + 1}/{totalPages}
+              </span>
+              <Button
+                variant="ghost"
+                size="icon"
+                disabled={page >= totalPages - 1}
+                onClick={() => setTilePage((v) => Math.min(totalPages - 1, v + 1))}
+                title="Следующая страница участников"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </Button>
+            </div>
+          ) : null}
+          {recording ? (
+            <span className="flex items-center gap-1.5 rounded-full bg-destructive/15 px-2.5 py-1 text-xs font-medium text-destructive">
+              <Circle className="h-2 w-2 animate-pulse fill-current" />
+              Идёт запись…
+            </span>
+          ) : null}
+          {hostToken ? <SessionLabelButton hostToken={hostToken} /> : null}
+        </div>
       </header>
 
       <main className="flex min-h-0 flex-1">
-        <VideoGrid count={tracks.length}>
-          {tracks.map((track) => (
+        <VideoGrid count={visibleTracks.length}>
+          {visibleTracks.map((track) => (
             <VideoTile
               key={`${track.participant.identity}:${track.source}:${track.publication?.trackSid ?? 'cam'}`}
               trackRef={track}
             />
           ))}
         </VideoGrid>
-        {session.isHost && hostRoomId ? (
+        {hostToken ? (
           <HostPanel
-            roomId={hostRoomId}
+            hostToken={hostToken}
+            lobby={lobby}
             open={hostPanelOpen}
             onClose={() => setHostPanelOpen(false)}
           />
@@ -115,6 +151,7 @@ function Stage({
             slug={session.roomName}
             identity={session.identity}
             displayName={session.displayName}
+            chatToken={session.chatToken}
             chat={chat}
             onClose={() => setChatOpen(false)}
           />
@@ -123,9 +160,11 @@ function Stage({
 
       <ControlBar
         isHost={session.isHost}
-        showHostToggle={session.isHost && hostRoomId !== null}
+        showHostToggle={!!hostToken}
         chatOpen={chatOpen}
         unreadCount={chat.unreadCount}
+        hostPanelOpen={hostPanelOpen}
+        lobbyCount={lobby.requests.length}
         onToggleChat={() => setChatOpen((v) => !v)}
         onToggleHostPanel={() => setHostPanelOpen((v) => !v)}
       />
@@ -133,13 +172,16 @@ function Stage({
   )
 }
 
-/** VideoGrid lays tiles out in a responsive grid sized to the participant count. */
+/** VideoGrid lays tiles out in a grid that always fits within the stage: the
+ *  column count tracks the participant count and auto-rows-fr splits the
+ *  available height into equal rows, so tiles shrink to the window with even
+ *  padding instead of overflowing it. */
 function VideoGrid({ count, children }: { count: number; children: React.ReactNode }) {
   const columns = count <= 1 ? 1 : count <= 4 ? 2 : count <= 9 ? 3 : 4
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto p-4">
+    <div className="min-h-0 flex-1 overflow-hidden p-4">
       <div
-        className={cn('grid h-full content-center gap-3', {
+        className={cn('grid h-full auto-rows-fr gap-3', {
           'grid-cols-1': columns === 1,
           'grid-cols-1 sm:grid-cols-2': columns === 2,
           'grid-cols-2 sm:grid-cols-3': columns === 3,

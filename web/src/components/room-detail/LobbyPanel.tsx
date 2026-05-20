@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Spinner } from '@/components/ui/spinner'
 import { formatTime } from '@/lib/utils'
+import { useLobbyChime } from '@/components/room/useLobbyChime'
 
 const POLL_MS = 4000
 
@@ -20,6 +21,7 @@ export function LobbyPanel({ roomId }: Props) {
   const [requests, setRequests] = useState<LobbyRequest[]>([])
   const [loaded, setLoaded] = useState(false)
   const [pending, setPending] = useState<Record<string, boolean>>({})
+  useLobbyChime(requests, loaded)
 
   const load = useCallback(async () => {
     try {
@@ -43,14 +45,14 @@ export function LobbyPanel({ roomId }: Props) {
     try {
       if (admit) {
         await api.admitLobby(roomId, request.id)
-        toast.success(`Admitted ${request.displayName}`)
+        toast.success(`${request.displayName} впущен(а)`)
       } else {
         await api.denyLobby(roomId, request.id)
-        toast.success(`Denied ${request.displayName}`)
+        toast.success(`${request.displayName} отклонён(а)`)
       }
       setRequests((prev) => prev.filter((r) => r.id !== request.id))
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Action failed')
+      toast.error(err instanceof Error ? err.message : 'Не удалось выполнить действие')
     } finally {
       setPending((p) => {
         const next = { ...p }
@@ -65,7 +67,7 @@ export function LobbyPanel({ roomId }: Props) {
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
           <DoorOpen className="h-4 w-4" />
-          Waiting room
+          Зал ожидания
           {requests.length > 0 ? (
             <span className="rounded-full bg-primary/15 px-2 py-0.5 text-xs font-medium text-primary">
               {requests.length}
@@ -75,9 +77,9 @@ export function LobbyPanel({ roomId }: Props) {
       </CardHeader>
       <CardContent>
         {!loaded ? (
-          <p className="text-sm text-muted-foreground">Loading…</p>
+          <p className="text-sm text-muted-foreground">Загрузка…</p>
         ) : requests.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No one is waiting right now.</p>
+          <p className="text-sm text-muted-foreground">В зале ожидания сейчас никого нет.</p>
         ) : (
           <ul className="flex flex-col divide-y divide-border">
             {requests.map((request) => {
@@ -87,17 +89,17 @@ export function LobbyPanel({ roomId }: Props) {
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm">{request.displayName}</p>
                     <p className="text-xs text-muted-foreground">
-                      Waiting since {formatTime(request.createdAt)}
+                      Ожидает с {formatTime(request.createdAt)}
                     </p>
                   </div>
                   <Button
                     size="sm"
                     disabled={busy}
                     onClick={() => decide(request, true)}
-                    title="Admit"
+                    title="Впустить"
                   >
                     {busy ? <Spinner /> : <Check className="h-3.5 w-3.5" />}
-                    Admit
+                    Впустить
                   </Button>
                   <Button
                     size="sm"
@@ -105,7 +107,7 @@ export function LobbyPanel({ roomId }: Props) {
                     disabled={busy}
                     onClick={() => decide(request, false)}
                     className="text-destructive hover:text-destructive"
-                    title="Deny"
+                    title="Отклонить"
                   >
                     <X className="h-3.5 w-3.5" />
                   </Button>

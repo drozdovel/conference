@@ -8,7 +8,8 @@
  * a near-black surface with a blue primary accent.
  */
 :root {
-  --radius: 0.65rem;
+  /* A near-square corner: every surface stays within 2–3px of rounding. */
+  --radius: 0.1875rem;
 
   --background: oklch(0.145 0.005 285);
   --foreground: oklch(0.985 0 0);
@@ -45,10 +46,11 @@
 }
 
 @theme inline {
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
-  --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  /* Rounding is capped at 3px — the radius scale is intentionally flat. */
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 3px;
+  --radius-xl: 3px;
 
   --color-background: var(--background);
   --color-foreground: var(--foreground);

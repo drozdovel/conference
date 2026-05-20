@@ -14,10 +14,23 @@ import (
 //go:embed migrations/*.up.sql
 var migrationFiles embed.FS
 
+const migrationLockKey int64 = 761572604403010102
+
 // Migrate applies every pending `*.up.sql` migration in lexical order. Applied
 // files are recorded in `schema_migrations`; there are no down migrations.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
-	if _, err := pool.Exec(ctx, `
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migration connection: %w", err)
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrationLockKey); err != nil {
+		return fmt.Errorf("acquire migration lock: %w", err)
+	}
+	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, migrationLockKey) //nolint:errcheck
+
+	if _, err := conn.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version    TEXT PRIMARY KEY,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -25,7 +38,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
 
-	applied, err := appliedVersions(ctx, pool)
+	applied, err := appliedVersions(ctx, conn)
 	if err != nil {
 		return err
 	}
@@ -50,15 +63,15 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 		if err != nil {
 			return fmt.Errorf("read migration %s: %w", name, err)
 		}
-		if err := applyMigration(ctx, pool, name, string(sqlBytes)); err != nil {
+		if err := applyMigration(ctx, conn, name, string(sqlBytes)); err != nil {
 			return fmt.Errorf("apply migration %s: %w", name, err)
 		}
 	}
 	return nil
 }
 
-func appliedVersions(ctx context.Context, pool *pgxpool.Pool) (map[string]bool, error) {
-	rows, err := pool.Query(ctx, `SELECT version FROM schema_migrations`)
+func appliedVersions(ctx context.Context, conn *pgxpool.Conn) (map[string]bool, error) {
+	rows, err := conn.Query(ctx, `SELECT version FROM schema_migrations`)
 	if err != nil {
 		return nil, fmt.Errorf("query schema_migrations: %w", err)
 	}
@@ -75,8 +88,8 @@ func appliedVersions(ctx context.Context, pool *pgxpool.Pool) (map[string]bool, 
 	return applied, rows.Err()
 }
 
-func applyMigration(ctx context.Context, pool *pgxpool.Pool, name, sql string) error {
-	tx, err := pool.Begin(ctx)
+func applyMigration(ctx context.Context, conn *pgxpool.Conn, name, sql string) error {
+	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return err
 	}

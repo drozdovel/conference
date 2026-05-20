@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"path"
 	"time"
 
 	"github.com/botassist/conference/internal/recording"
@@ -48,7 +49,7 @@ func (s *Server) handleStartRecording(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.log.Error("start recording", "err", err, "room", room.Slug)
 		writeError(w, http.StatusBadGateway,
-			"could not start recording — make sure the call is live: "+err.Error())
+			"could not start recording — make sure the call is live")
 		return
 	}
 	writeJSON(w, http.StatusCreated, session)
@@ -151,7 +152,7 @@ func (s *Server) handleRecordingURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	url, err := s.s3.PresignGet(r.Context(), file.S3Key, recordingURLTTL)
+	url, err := s.s3.PresignDownload(r.Context(), file.S3Key, path.Base(file.S3Key), recordingURLTTL)
 	if err != nil {
 		s.log.Error("presign recording", "err", err, "key", file.S3Key)
 		writeError(w, http.StatusBadGateway, "could not presign recording URL")
@@ -163,14 +164,27 @@ func (s *Server) handleRecordingURL(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// roomByID resolves the {id} path param to a room within the caller's company,
-// writing the error response itself when the lookup fails.
+// roomByID resolves the room a control request targets. A room-host request
+// carries its room in the token; a company request addresses it by the {id}
+// path param, scoped to the caller's company. It writes its own error
+// response when the lookup fails.
 func (s *Server) roomByID(w http.ResponseWriter, r *http.Request) (rooms.Room, bool) {
+	if roomID, ok := roomHostFrom(r.Context()); ok {
+		room, err := s.rooms.GetByIDUnscoped(r.Context(), roomID)
+		return s.checkRoomLookup(w, room, err)
+	}
+
 	id, ok := uuidParam(w, r, "id")
 	if !ok {
 		return rooms.Room{}, false
 	}
 	room, err := s.rooms.GetByID(r.Context(), s.identityOf(r).CompanyID, id)
+	return s.checkRoomLookup(w, room, err)
+}
+
+// checkRoomLookup turns a room lookup result into the (room, ok) pair the
+// control handlers expect, writing the error response on failure.
+func (s *Server) checkRoomLookup(w http.ResponseWriter, room rooms.Room, err error) (rooms.Room, bool) {
 	if errors.Is(err, rooms.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "room not found")
 		return rooms.Room{}, false

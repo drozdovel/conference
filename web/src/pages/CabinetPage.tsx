@@ -18,7 +18,7 @@ export function CabinetPage() {
     try {
       setUsers(await api.listUsers())
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to load the team')
+      toast.error(err instanceof Error ? err.message : 'Не удалось загрузить команду')
     } finally {
       setLoading(false)
     }
@@ -29,16 +29,16 @@ export function CabinetPage() {
   }, [load])
 
   return (
-    <div className="mx-auto max-w-3xl px-6 py-10">
+    <div className="px-8 py-10">
       <header className="mb-8">
-        <h1 className="text-2xl font-semibold tracking-tight">Settings</h1>
+        <h1 className="text-2xl font-semibold tracking-tight">Настройки</h1>
         <p className="text-sm text-muted-foreground">
-          Manage your company and the people who can run rooms.
+          Управляйте компанией и теми, кто может вести комнаты.
         </p>
       </header>
 
       {loading ? (
-        <PageSpinner label="Loading…" />
+        <PageSpinner label="Загрузка…" />
       ) : (
         <div className="flex flex-col gap-8">
           <CompanySettings />

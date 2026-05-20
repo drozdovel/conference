@@ -1,13 +1,10 @@
-.PHONY: run build mcp-build tidy migrate docker-up docker-down docker-logs web-dev web-build
+.PHONY: run build tidy migrate docker-up docker-down docker-logs web-dev web-build e2e-api
 
 run: ## Run the API server (loads .env)
 	go run ./cmd/server
 
 build: ## Build the API server binary
 	go build -o bin/server ./cmd/server
-
-mcp-build: ## Build the MCP server binary (cmd/mcp)
-	go build -o bin/mcp ./cmd/mcp
 
 tidy: ## Resolve Go module dependencies
 	go mod tidy
@@ -29,3 +26,6 @@ web-dev: ## Run the frontend dev server
 
 web-build: ## Build the frontend for production
 	cd web && npm run build
+
+e2e-api: ## Start local infra + API and run the basic HTTP API e2e flow
+	./scripts/e2e-api.sh

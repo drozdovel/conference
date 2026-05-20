@@ -4,6 +4,7 @@ import { ArrowLeft } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import type { Room } from '@/lib/types'
+import { ROOM_STATUS_LABELS } from '@/lib/labels'
 import { Badge } from '@/components/ui/badge'
 import { PageSpinner } from '@/components/ui/spinner'
 import { RoomSettingsForm } from '@/components/room-detail/RoomSettingsForm'
@@ -32,7 +33,7 @@ export function RoomDetailPage() {
         if (err instanceof ApiError && err.status === 404) {
           setNotFound(true)
         } else {
-          toast.error(err instanceof Error ? err.message : 'Failed to load room')
+          toast.error(err instanceof Error ? err.message : 'Не удалось загрузить комнату')
         }
       })
       .finally(() => {
@@ -47,28 +48,28 @@ export function RoomDetailPage() {
     (updated: Room) => {
       setRoom(updated)
       if (updated.status === 'archived') {
-        toast.success('Room archived')
+        toast.success('Комната архивирована')
         navigate('/rooms')
       }
     },
     [navigate],
   )
 
-  if (loading) return <PageSpinner label="Loading room…" />
+  if (loading) return <PageSpinner label="Загрузка комнаты…" />
 
   if (notFound || !room) {
     return (
-      <div className="mx-auto max-w-3xl px-8 py-10">
+      <div className="px-8 py-10">
         <BackLink />
         <p className="py-20 text-center text-sm text-muted-foreground">
-          This room does not exist.
+          Такой комнаты не существует.
         </p>
       </div>
     )
   }
 
   return (
-    <div className="mx-auto max-w-3xl px-8 py-10">
+    <div className="px-8 py-10">
       <BackLink />
 
       <header className="mb-8 mt-4 flex items-start justify-between gap-4">
@@ -76,7 +77,9 @@ export function RoomDetailPage() {
           <h1 className="text-2xl font-semibold tracking-tight">{room.name}</h1>
           <p className="mt-1 font-mono text-sm text-muted-foreground">/r/{room.slug}</p>
         </div>
-        <Badge variant={room.status === 'active' ? 'default' : 'secondary'}>{room.status}</Badge>
+        <Badge variant={room.status === 'active' ? 'default' : 'secondary'}>
+          {ROOM_STATUS_LABELS[room.status]}
+        </Badge>
       </header>
 
       <div className="flex flex-col gap-10">
@@ -95,7 +98,7 @@ function BackLink() {
       className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
     >
       <ArrowLeft className="h-4 w-4" />
-      Rooms
+      Комнаты
     </Link>
   )
 }

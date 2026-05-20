@@ -119,12 +119,45 @@ func (r *Repository) ListByCompany(ctx context.Context, companyID uuid.UUID) ([]
 // scoped to one company. A nil field in UpdateInput leaves that column
 // unchanged.
 func (r *Repository) Update(ctx context.Context, companyID, id uuid.UUID, in UpdateInput) (User, error) {
+	return r.update(ctx, r.pool, companyID, id, in)
+}
+
+// UpdateGuarded applies an update under a company-scoped advisory transaction
+// lock after verifying the company would still have at least one admin.
+func (r *Repository) UpdateGuarded(ctx context.Context, companyID, id uuid.UUID, in UpdateInput) (User, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return User{}, fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	if err := lockCompany(ctx, tx, companyID); err != nil {
+		return User{}, err
+	}
+	count, err := countAdmins(ctx, tx, companyID)
+	if err != nil {
+		return User{}, err
+	}
+	if count <= 1 {
+		return User{}, ErrLastAdmin
+	}
+	user, err := r.update(ctx, tx, companyID, id, in)
+	if err != nil {
+		return User{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return User{}, fmt.Errorf("commit tx: %w", err)
+	}
+	return user, nil
+}
+
+func (r *Repository) update(ctx context.Context, q queryer, companyID, id uuid.UUID, in UpdateInput) (User, error) {
 	var role *string
 	if in.Role != nil {
 		roleStr := string(*in.Role)
 		role = &roleStr
 	}
-	row := r.pool.QueryRow(ctx, `
+	row := q.QueryRow(ctx, `
 		UPDATE users SET
 			name       = COALESCE($3, name),
 			role       = COALESCE($4, role),
@@ -138,7 +171,39 @@ func (r *Repository) Update(ctx context.Context, companyID, id uuid.UUID, in Upd
 // Delete removes a user row, scoped to one company. It returns ErrNotFound when
 // no row matches.
 func (r *Repository) Delete(ctx context.Context, companyID, id uuid.UUID) error {
-	tag, err := r.pool.Exec(ctx,
+	return r.delete(ctx, r.pool, companyID, id)
+}
+
+// DeleteGuarded removes a user under a company-scoped advisory transaction
+// lock after verifying the company would still have at least one admin.
+func (r *Repository) DeleteGuarded(ctx context.Context, companyID, id uuid.UUID) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	if err := lockCompany(ctx, tx, companyID); err != nil {
+		return err
+	}
+	count, err := countAdmins(ctx, tx, companyID)
+	if err != nil {
+		return err
+	}
+	if count <= 1 {
+		return ErrLastAdmin
+	}
+	if err := r.delete(ctx, tx, companyID, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit tx: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) delete(ctx context.Context, q execer, companyID, id uuid.UUID) error {
+	tag, err := q.Exec(ctx,
 		`DELETE FROM users WHERE id = $1 AND company_id = $2`, id, companyID)
 	if err != nil {
 		return fmt.Errorf("delete user: %w", err)
@@ -152,8 +217,19 @@ func (r *Repository) Delete(ctx context.Context, companyID, id uuid.UUID) error 
 // CountAdmins returns how many admins a company currently has — used to guard
 // against demoting or deleting its last one.
 func (r *Repository) CountAdmins(ctx context.Context, companyID uuid.UUID) (int, error) {
+	return countAdmins(ctx, r.pool, companyID)
+}
+
+func lockCompany(ctx context.Context, q execer, companyID uuid.UUID) error {
+	if _, err := q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, companyID.String()); err != nil {
+		return fmt.Errorf("lock company: %w", err)
+	}
+	return nil
+}
+
+func countAdmins(ctx context.Context, q queryer, companyID uuid.UUID) (int, error) {
 	var n int
-	err := r.pool.QueryRow(ctx,
+	err := q.QueryRow(ctx,
 		`SELECT count(*) FROM users WHERE company_id = $1 AND role = 'admin'`,
 		companyID).Scan(&n)
 	if err != nil {
@@ -192,4 +268,12 @@ func scanUserOrNotFound(row scanner) (User, error) {
 
 type scanner interface {
 	Scan(dest ...any) error
+}
+
+type queryer interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+type execer interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 }

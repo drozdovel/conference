@@ -9,6 +9,7 @@ import (
 
 	"github.com/botassist/conference/internal/apitokens"
 	"github.com/botassist/conference/internal/users"
+	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 )
@@ -76,7 +77,18 @@ func (s *Server) authenticate(ctx context.Context, raw string) (identity, error)
 	if strings.HasPrefix(raw, apitokens.SecretPrefix) {
 		return s.authenticateToken(ctx, raw)
 	}
-	return s.parseToken(raw)
+	id, err := s.parseToken(raw)
+	if err != nil {
+		return identity{}, err
+	}
+	user, err := s.users.GetByID(ctx, id.UserID)
+	if err != nil {
+		return identity{}, err
+	}
+	if user.CompanyID != id.CompanyID {
+		return identity{}, errors.New("session company no longer matches account")
+	}
+	return identity{UserID: user.ID, CompanyID: user.CompanyID, Role: user.Role}, nil
 }
 
 // authenticateToken verifies an API token and maps it to an identity. The
@@ -137,4 +149,146 @@ func (s *Server) requireRole(role users.Role) func(http.Handler) http.Handler {
 func (s *Server) identityOf(r *http.Request) identity {
 	id, _ := identityFrom(r.Context())
 	return id
+}
+
+// roomHostTokenKind marks a JWT as a room-host credential, keeping it disjoint
+// from a user session JWT signed with the same secret.
+const roomHostTokenKind = "room-host"
+
+// roomHostClaims is the payload of a room-host JWT: a credential that
+// authorizes host control of exactly one room. It is minted for a guest who
+// supplied the room password and therefore has no company account.
+type roomHostClaims struct {
+	Kind string `json:"kind"`
+	jwt.RegisteredClaims
+}
+
+// mintRoomHostToken issues a signed JWT authorizing host control of one room.
+// Subject carries the room id, so a handler never trusts a path parameter.
+func (s *Server) mintRoomHostToken(roomID uuid.UUID) (string, error) {
+	now := time.Now()
+	claims := roomHostClaims{
+		Kind: roomHostTokenKind,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   roomID.String(),
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(s.cfg.SessionTTL())),
+		},
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	signed, err := token.SignedString([]byte(s.cfg.JWTSecret))
+	if err != nil {
+		return "", err
+	}
+	return signed, nil
+}
+
+// parseRoomHostToken verifies a room-host JWT and returns the room it grants
+// host control of. It rejects any token that is not of the room-host kind.
+func (s *Server) parseRoomHostToken(raw string) (uuid.UUID, error) {
+	var claims roomHostClaims
+	_, err := jwt.ParseWithClaims(raw, &claims, func(t *jwt.Token) (any, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, errors.New("unexpected signing method")
+		}
+		return []byte(s.cfg.JWTSecret), nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if claims.Kind != roomHostTokenKind {
+		return uuid.Nil, errors.New("not a room-host token")
+	}
+	roomID, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		return uuid.Nil, errors.New("invalid room")
+	}
+	return roomID, nil
+}
+
+// requireRoomHost is middleware that admits a request bearing a valid room-host
+// token and stores the room it authorizes in the request context.
+func (s *Server) requireRoomHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || strings.TrimSpace(raw) == "" {
+			writeError(w, http.StatusUnauthorized, "missing bearer token")
+			return
+		}
+		roomID, err := s.parseRoomHostToken(strings.TrimSpace(raw))
+		if err != nil {
+			writeError(w, http.StatusUnauthorized, "invalid or expired credentials")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(withRoomHost(r.Context(), roomID)))
+	})
+}
+
+const roomChatTokenKind = "room-chat"
+
+type roomChatClaims struct {
+	Kind     string `json:"kind"`
+	RoomSlug string `json:"room"`
+	Name     string `json:"name"`
+	jwt.RegisteredClaims
+}
+
+func (s *Server) mintRoomChatToken(roomSlug, identity, name string) (string, error) {
+	now := time.Now()
+	claims := roomChatClaims{
+		Kind:     roomChatTokenKind,
+		RoomSlug: roomSlug,
+		Name:     name,
+		RegisteredClaims: jwt.RegisteredClaims{
+			Subject:   identity,
+			IssuedAt:  jwt.NewNumericDate(now),
+			ExpiresAt: jwt.NewNumericDate(now.Add(s.cfg.SessionTTL())),
+		},
+	}
+	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
+	signed, err := token.SignedString([]byte(s.cfg.JWTSecret))
+	if err != nil {
+		return "", err
+	}
+	return signed, nil
+}
+
+func (s *Server) parseRoomChatToken(raw string) (roomChatIdentity, error) {
+	var claims roomChatClaims
+	_, err := jwt.ParseWithClaims(raw, &claims, func(t *jwt.Token) (any, error) {
+		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, errors.New("unexpected signing method")
+		}
+		return []byte(s.cfg.JWTSecret), nil
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
+	if err != nil {
+		return roomChatIdentity{}, err
+	}
+	if claims.Kind != roomChatTokenKind {
+		return roomChatIdentity{}, errors.New("not a room-chat token")
+	}
+	if strings.TrimSpace(claims.Subject) == "" || strings.TrimSpace(claims.RoomSlug) == "" {
+		return roomChatIdentity{}, errors.New("invalid chat token")
+	}
+	return roomChatIdentity{
+		RoomSlug: strings.TrimSpace(claims.RoomSlug),
+		Identity: strings.TrimSpace(claims.Subject),
+		Name:     strings.TrimSpace(claims.Name),
+	}, nil
+}
+
+func (s *Server) requireRoomChat(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || strings.TrimSpace(raw) == "" {
+			writeError(w, http.StatusUnauthorized, "missing bearer token")
+			return
+		}
+		id, err := s.parseRoomChatToken(strings.TrimSpace(raw))
+		if err != nil || id.RoomSlug != chi.URLParam(r, "slug") {
+			writeError(w, http.StatusUnauthorized, "invalid or expired credentials")
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(withRoomChat(r.Context(), id)))
+	})
 }

@@ -3,6 +3,7 @@ import { KeyRound, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import type { ApiToken } from '@/lib/types'
+import { USER_ROLE_LABELS } from '@/lib/labels'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -41,7 +42,7 @@ export function ApiTokensSection() {
     try {
       setTokens(await api.listApiTokens())
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to load API tokens')
+      toast.error(err instanceof Error ? err.message : 'Не удалось загрузить API-токены')
     } finally {
       setLoading(false)
     }
@@ -53,16 +54,16 @@ export function ApiTokensSection() {
 
   async function revoke(token: ApiToken) {
     const ok = window.confirm(
-      `Revoke "${token.name}"? Any client using it will stop working immediately.`,
+      `Отозвать «${token.name}»? Любой клиент, использующий его, сразу перестанет работать.`,
     )
     if (!ok) return
     setRevokingId(token.id)
     try {
       const updated = await api.revokeApiToken(token.id)
       setTokens((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
-      toast.success('API token revoked')
+      toast.success('API-токен отозван')
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to revoke the token')
+      toast.error(err instanceof Error ? err.message : 'Не удалось отозвать токен')
     } finally {
       setRevokingId(null)
     }
@@ -75,15 +76,15 @@ export function ApiTokensSection() {
           <div className="flex flex-col gap-1.5">
             <CardTitle className="flex items-center gap-2">
               <KeyRound className="h-4 w-4 text-muted-foreground" />
-              API tokens
+              API-токены
             </CardTitle>
             <CardDescription>
-              Long-lived credentials for Claude Code and the MCP server.
+              Долгоживущие учётные данные для Claude Code и MCP-сервера.
             </CardDescription>
           </div>
           <Button size="sm" onClick={() => setCreateOpen(true)}>
             <Plus className="h-3.5 w-3.5" />
-            Create token
+            Создать токен
           </Button>
         </div>
       </CardHeader>
@@ -94,7 +95,7 @@ export function ApiTokensSection() {
           </div>
         ) : tokens.length === 0 ? (
           <p className="py-2 text-sm text-muted-foreground">
-            No API tokens yet. Create one to drive your company from Claude Code.
+            Пока нет API-токенов. Создайте токен, чтобы управлять компанией из Claude Code.
           </p>
         ) : (
           <ul className="flex flex-col divide-y divide-border">
@@ -115,7 +116,7 @@ export function ApiTokensSection() {
                         variant={token.role === 'admin' ? 'default' : 'outline'}
                         className="shrink-0"
                       >
-                        {token.role}
+                        {USER_ROLE_LABELS[token.role]}
                       </Badge>
                       {state ? (
                         <Badge variant="destructive" className="shrink-0">
@@ -127,12 +128,12 @@ export function ApiTokensSection() {
                       <code className="font-mono">{token.prefix}…</code>
                       {' · '}
                       {token.lastUsedAt
-                        ? `last used ${formatDate(token.lastUsedAt)}`
-                        : 'never used'}
+                        ? `последнее использование ${formatDate(token.lastUsedAt)}`
+                        : 'не использовался'}
                       {' · '}
                       {token.expiresAt
-                        ? `expires ${formatDate(token.expiresAt)}`
-                        : 'no expiry'}
+                        ? `истекает ${formatDate(token.expiresAt)}`
+                        : 'без срока действия'}
                     </p>
                   </div>
                   {token.revokedAt ? null : (
@@ -144,7 +145,7 @@ export function ApiTokensSection() {
                       onClick={() => revoke(token)}
                     >
                       {revokingId === token.id ? <Spinner /> : null}
-                      Revoke
+                      Отозвать
                     </Button>
                   )}
                 </li>

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -23,21 +24,55 @@ type Repository struct {
 // NewRepository builds a transcription Repository.
 func NewRepository(pool *pgxpool.Pool) *Repository { return &Repository{pool: pool} }
 
-// Upsert creates the transcript for a session, or resets an existing one back
-// to the processing state for a re-run.
-func (r *Repository) Upsert(ctx context.Context, roomSessionID uuid.UUID, model string) (Transcript, error) {
+// Enqueue creates the transcript job for a session, or resets an existing one
+// back to pending for a re-run. Workers claim pending jobs durably from the DB.
+func (r *Repository) Enqueue(ctx context.Context, roomSessionID uuid.UUID, model string) (Transcript, error) {
 	row := r.pool.QueryRow(ctx, `
 		INSERT INTO transcripts (room_session_id, status, model)
-		VALUES ($1, 'processing', $2)
+		VALUES ($1, 'pending', $2)
 		ON CONFLICT (room_session_id) DO UPDATE
-			SET status = 'processing', model = EXCLUDED.model,
-			    error = '', updated_at = now()
+			SET status = CASE
+					WHEN transcripts.status = 'processing' THEN transcripts.status
+					ELSE 'pending'
+				END,
+			    model = CASE
+					WHEN transcripts.status = 'processing' THEN transcripts.model
+					ELSE EXCLUDED.model
+				END,
+			    error = CASE
+					WHEN transcripts.status = 'processing' THEN transcripts.error
+					ELSE ''
+				END,
+			    updated_at = CASE
+					WHEN transcripts.status = 'processing' THEN transcripts.updated_at
+					ELSE now()
+				END
 		RETURNING `+transcriptColumns, roomSessionID, model)
 	t, err := scanTranscript(row)
 	if err != nil {
-		return Transcript{}, fmt.Errorf("upsert transcript: %w", err)
+		return Transcript{}, fmt.Errorf("enqueue transcript: %w", err)
 	}
 	return t, nil
+}
+
+// ClaimNext atomically claims one pending transcript job, or one processing job
+// whose worker lease has gone stale. ErrNotFound means there is no work.
+func (r *Repository) ClaimNext(ctx context.Context, staleBefore time.Time) (Transcript, error) {
+	row := r.pool.QueryRow(ctx, `
+		UPDATE transcripts SET
+			status = 'processing',
+			error = '',
+			updated_at = now()
+		WHERE id = (
+			SELECT id FROM transcripts
+			WHERE status = 'pending'
+			   OR (status = 'processing' AND updated_at < $1)
+			ORDER BY updated_at
+			FOR UPDATE SKIP LOCKED
+			LIMIT 1
+		)
+		RETURNING `+transcriptColumns, staleBefore)
+	return scanTranscriptOrNotFound(row)
 }
 
 // SetStatus updates a transcript's status and error message.
@@ -45,6 +80,14 @@ func (r *Repository) SetStatus(ctx context.Context, id uuid.UUID, status Status,
 	_, err := r.pool.Exec(ctx, `
 		UPDATE transcripts SET status = $2, error = $3, updated_at = now()
 		WHERE id = $1`, id, status, errMsg)
+	return err
+}
+
+// TouchProcessing extends the lease of a transcript currently being processed.
+func (r *Repository) TouchProcessing(ctx context.Context, id uuid.UUID) error {
+	_, err := r.pool.Exec(ctx, `
+		UPDATE transcripts SET updated_at = now()
+		WHERE id = $1 AND status = 'processing'`, id)
 	return err
 }
 
@@ -121,6 +164,17 @@ func scanTranscript(row interface{ Scan(...any) error }) (Transcript, error) {
 	if err := row.Scan(&t.ID, &t.RoomSessionID, &t.Status, &t.Model,
 		&t.Error, &t.CreatedAt, &t.UpdatedAt); err != nil {
 		return Transcript{}, err
+	}
+	return t, nil
+}
+
+func scanTranscriptOrNotFound(row interface{ Scan(...any) error }) (Transcript, error) {
+	t, err := scanTranscript(row)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Transcript{}, ErrNotFound
+	}
+	if err != nil {
+		return Transcript{}, fmt.Errorf("scan transcript: %w", err)
 	}
 	return t, nil
 }

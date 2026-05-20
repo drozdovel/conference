@@ -156,9 +156,8 @@ func (s *Service) Update(ctx context.Context, companyID, id uuid.UUID, in Update
 			return User{}, fmt.Errorf("%w: role must be 'admin' or 'member'", ErrValidation)
 		}
 		if current.Role == RoleAdmin && role == RoleMember {
-			if err := s.guardLastAdmin(ctx, companyID); err != nil {
-				return User{}, err
-			}
+			clean.Role = &role
+			return s.repo.UpdateGuarded(ctx, companyID, id, clean)
 		}
 		clean.Role = &role
 	}
@@ -176,9 +175,7 @@ func (s *Service) Delete(ctx context.Context, companyID, id uuid.UUID) error {
 		return ErrNotFound
 	}
 	if user.Role == RoleAdmin {
-		if err := s.guardLastAdmin(ctx, companyID); err != nil {
-			return err
-		}
+		return s.repo.DeleteGuarded(ctx, companyID, id)
 	}
 	return s.repo.Delete(ctx, companyID, id)
 }

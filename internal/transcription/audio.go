@@ -1,0 +1,291 @@
+package transcription
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+// Per-participant recording tracks are mostly silence: each captures one
+// speaker while everyone else is muted on that track. Whisper decodes audio in
+// 30-second windows and abandons a window early when it opens on silence, so
+// real speech later in the window is never transcribed — which is how a
+// recording with clearly audible speech comes back as a few words of nonsense.
+// stripSilence cuts the silence out first so Whisper only ever sees speech, and
+// records how to map the result back onto the original timeline.
+const (
+	// silenceNoiseFloor: audio quieter than this counts as silence.
+	silenceNoiseFloor = "-40dB"
+	// silenceMinDuration: a quiet stretch is only cut once it runs at least
+	// this long (seconds). Sub-second gaps are the natural pauses of speech;
+	// cutting those jams words together and Whisper transcribes the result
+	// worse, not better. Only multi-second dead air — where this participant
+	// is silent while someone else talks — should be removed.
+	silenceMinDuration = 1.2
+	// minSpeechDuration: a speech span shorter than this (seconds) is a click or
+	// a breath, not a word, and is dropped.
+	minSpeechDuration = 0.1
+	// speechPadding: kept on each side of every speech span so word onsets and
+	// tails are not clipped and Whisper still sees gaps between utterances.
+	speechPadding = 0.25
+)
+
+// errNoSpeech reports that an audio file held no speech worth transcribing.
+var errNoSpeech = errors.New("audio contains no speech")
+
+// span is a [start, end] stretch of time, in seconds.
+type span struct {
+	start float64
+	end   float64
+}
+
+// speechRegion maps one span of the silence-stripped audio back onto the
+// original recording's timeline.
+type speechRegion struct {
+	compactStart float64 // seconds into the silence-stripped audio
+	origStart    float64 // seconds into the original recording
+	dur          float64 // span length in seconds
+}
+
+// stripSilence removes silent stretches from an audio file and returns the
+// compacted audio (16 kHz mono WAV) together with the regions needed to map
+// transcription timestamps back onto the original recording. It returns
+// errNoSpeech when the file holds no speech; any other error means the caller
+// should fall back to transcribing the original audio unchanged.
+func stripSilence(ctx context.Context, audio []byte) ([]byte, []speechRegion, error) {
+	silences, duration, err := detectSilence(ctx, audio)
+	if err != nil {
+		return nil, nil, err
+	}
+	spans := padAndMerge(speechSpans(silences, duration), duration)
+	if len(spans) == 0 {
+		return nil, nil, errNoSpeech
+	}
+	trimmed, err := trimToSpans(ctx, audio, spans)
+	if err != nil {
+		return nil, nil, err
+	}
+	return trimmed, regionsOf(spans), nil
+}
+
+// regionsOf builds the compacted -> original timeline map for a set of speech
+// spans laid end to end in the stripped audio.
+func regionsOf(spans []span) []speechRegion {
+	regions := make([]speechRegion, 0, len(spans))
+	compact := 0.0
+	for _, sp := range spans {
+		d := sp.end - sp.start
+		regions = append(regions, speechRegion{
+			compactStart: compact,
+			origStart:    sp.start,
+			dur:          d,
+		})
+		compact += d
+	}
+	return regions
+}
+
+// speechSpans returns the stretches of speech between the silences — the
+// complement of the silent spans within [0, duration] — dropping any span too
+// short to hold a word.
+func speechSpans(silences []span, duration float64) []span {
+	var spans []span
+	cursor := 0.0
+	for _, s := range silences {
+		if s.start-cursor >= minSpeechDuration {
+			spans = append(spans, span{cursor, s.start})
+		}
+		if s.end > cursor {
+			cursor = s.end
+		}
+	}
+	if duration-cursor >= minSpeechDuration {
+		spans = append(spans, span{cursor, duration})
+	}
+	return spans
+}
+
+// padAndMerge widens every speech span by speechPadding on each side (clamped
+// to the recording) and merges spans that then overlap, so word edges survive
+// the cut and abutting utterances are not split apart.
+func padAndMerge(spans []span, duration float64) []span {
+	if len(spans) == 0 {
+		return nil
+	}
+	merged := make([]span, 0, len(spans))
+	cur := padSpan(spans[0], duration)
+	for _, s := range spans[1:] {
+		p := padSpan(s, duration)
+		if p.start <= cur.end {
+			cur = span{cur.start, max(cur.end, p.end)}
+			continue
+		}
+		merged = append(merged, cur)
+		cur = p
+	}
+	return append(merged, cur)
+}
+
+func padSpan(s span, duration float64) span {
+	start := s.start - speechPadding
+	if start < 0 {
+		start = 0
+	}
+	end := s.end + speechPadding
+	if end > duration {
+		end = duration
+	}
+	return span{start, end}
+}
+
+// remapTime maps a timestamp (seconds) on the silence-stripped clock back onto
+// the original recording. With no regions — stripping was skipped — it is the
+// identity, so callers need no special case.
+func remapTime(regions []speechRegion, t float64) float64 {
+	if len(regions) == 0 {
+		return t
+	}
+	for _, r := range regions {
+		if t <= r.compactStart+r.dur {
+			offset := t - r.compactStart
+			if offset < 0 {
+				offset = 0
+			}
+			return r.origStart + offset
+		}
+	}
+	last := regions[len(regions)-1]
+	return last.origStart + last.dur
+}
+
+// wavFilename swaps a filename's extension for .wav; the silence-stripped audio
+// is re-encoded to WAV, so the provider must see a matching name.
+func wavFilename(name string) string {
+	if i := strings.LastIndexByte(name, '.'); i > 0 {
+		name = name[:i]
+	}
+	if name == "" {
+		return "audio.wav"
+	}
+	return name + ".wav"
+}
+
+var (
+	reProgressTime = regexp.MustCompile(`time=(\d+):(\d+):([\d.]+)`)
+	reSilenceStart = regexp.MustCompile(`silence_start:\s*(-?[\d.]+)`)
+	reSilenceEnd   = regexp.MustCompile(`silence_end:\s*(-?[\d.]+)`)
+)
+
+// detectSilence runs ffmpeg's silencedetect over the audio and returns the
+// silent spans together with the recording's total duration.
+func detectSilence(ctx context.Context, audio []byte) ([]span, float64, error) {
+	filter := fmt.Sprintf("silencedetect=noise=%s:d=%g", silenceNoiseFloor, silenceMinDuration)
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-nostdin",
+		"-i", "pipe:0", "-af", filter, "-f", "null", "-")
+	cmd.Stdin = bytes.NewReader(audio)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, 0, fmt.Errorf("ffmpeg silencedetect: %w", err)
+	}
+	report := stderr.String()
+
+	duration, err := parseDuration(report)
+	if err != nil {
+		return nil, 0, err
+	}
+	return parseSilences(report, duration), duration, nil
+}
+
+// parseDuration reads the total audio duration from ffmpeg's progress output.
+// ffmpeg cannot report a Duration header for a stream piped in on stdin (it is
+// not seekable), but its final progress line carries the processed time, which
+// equals the full duration once the whole stream has been read.
+func parseDuration(report string) (float64, error) {
+	matches := reProgressTime.FindAllStringSubmatch(report, -1)
+	if len(matches) == 0 {
+		return 0, errors.New("ffmpeg reported no processed time")
+	}
+	last := matches[len(matches)-1]
+	h, _ := strconv.ParseFloat(last[1], 64)
+	min, _ := strconv.ParseFloat(last[2], 64)
+	sec, _ := strconv.ParseFloat(last[3], 64)
+	duration := h*3600 + min*60 + sec
+	if duration <= 0 {
+		return 0, errors.New("ffmpeg reported zero duration")
+	}
+	return duration, nil
+}
+
+// parseSilences pairs the silence_start / silence_end lines of a silencedetect
+// report. A silence still open at end of file is closed at the duration.
+func parseSilences(report string, duration float64) []span {
+	starts := reSilenceStart.FindAllStringSubmatch(report, -1)
+	ends := reSilenceEnd.FindAllStringSubmatch(report, -1)
+	silences := make([]span, 0, len(starts))
+	for i, m := range starts {
+		start, _ := strconv.ParseFloat(m[1], 64)
+		end := duration
+		if i < len(ends) {
+			if e, err := strconv.ParseFloat(ends[i][1], 64); err == nil {
+				end = e
+			}
+		}
+		silences = append(silences, span{start, end})
+	}
+	return silences
+}
+
+// trimToSpans extracts the given spans from the audio and concatenates them
+// into a single gapless 16 kHz mono WAV.
+func trimToSpans(ctx context.Context, audio []byte, spans []span) ([]byte, error) {
+	tmp, err := os.CreateTemp("", "transcribe-*.wav")
+	if err != nil {
+		return nil, fmt.Errorf("create temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("close temp file: %w", err)
+	}
+
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-nostdin", "-y",
+		"-i", "pipe:0", "-filter_complex", concatGraph(spans), "-map", "[out]",
+		"-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav", tmpName)
+	cmd.Stdin = bytes.NewReader(audio)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("ffmpeg trim: %w (%s)", err, truncate(stderr.String(), 200))
+	}
+
+	trimmed, err := os.ReadFile(tmpName)
+	if err != nil {
+		return nil, fmt.Errorf("read trimmed audio: %w", err)
+	}
+	if len(trimmed) == 0 {
+		return nil, errors.New("ffmpeg produced empty audio")
+	}
+	return trimmed, nil
+}
+
+// concatGraph builds an ffmpeg filter_complex that trims each span from the
+// input and concatenates them in order onto one output pad named [out].
+func concatGraph(spans []span) string {
+	var g strings.Builder
+	for i, s := range spans {
+		fmt.Fprintf(&g, "[0:a]atrim=start=%.3f:end=%.3f,asetpts=N/SR/TB[s%d];",
+			s.start, s.end, i)
+	}
+	for i := range spans {
+		fmt.Fprintf(&g, "[s%d]", i)
+	}
+	fmt.Fprintf(&g, "concat=n=%d:v=0:a=1[out]", len(spans))
+	return g.String()
+}

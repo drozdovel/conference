@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { PasswordInput } from '@/components/ui/password-input'
 import { Spinner } from '@/components/ui/spinner'
 
 const MIN_COMPANY = 2
@@ -44,10 +45,10 @@ export function RegisterPage() {
         password,
       })
       signIn(auth)
-      toast.success(`Welcome, ${auth.user.name}`)
+      toast.success(`Добро пожаловать, ${auth.user.name}`)
       navigate('/', { replace: true })
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Registration failed')
+      toast.error(err instanceof Error ? err.message : 'Не удалось зарегистрироваться')
     } finally {
       setBusy(false)
     }
@@ -57,15 +58,15 @@ export function RegisterPage() {
     <AuthShell>
       <Card className="w-full max-w-md">
         <CardHeader>
-          <CardTitle>Create your workspace</CardTitle>
+          <CardTitle>Создание рабочего пространства</CardTitle>
           <CardDescription>
-            Set up your company and admin account — it only takes a moment.
+            Настройте компанию и аккаунт администратора — это займёт всего минуту.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <form className="flex flex-col gap-4" onSubmit={onSubmit}>
             <div className="flex flex-col gap-2">
-              <Label htmlFor="company">Company name</Label>
+              <Label htmlFor="company">Название компании</Label>
               <Input
                 id="company"
                 autoFocus
@@ -76,7 +77,7 @@ export function RegisterPage() {
               />
             </div>
             <div className="flex flex-col gap-2">
-              <Label htmlFor="name">Your name</Label>
+              <Label htmlFor="name">Ваше имя</Label>
               <Input
                 id="name"
                 autoComplete="name"
@@ -98,27 +99,26 @@ export function RegisterPage() {
               />
             </div>
             <div className="flex flex-col gap-2">
-              <Label htmlFor="password">Password</Label>
-              <Input
+              <Label htmlFor="password">Пароль</Label>
+              <PasswordInput
                 id="password"
-                type="password"
                 autoComplete="new-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="At least 8 characters"
+                placeholder="Не менее 8 символов"
                 minLength={MIN_PASSWORD}
                 maxLength={72}
               />
             </div>
             <Button type="submit" disabled={busy || !ready}>
               {busy ? <Spinner /> : null}
-              Create workspace
+              Создать пространство
             </Button>
           </form>
           <p className="mt-4 text-center text-sm text-muted-foreground">
-            Already have an account?{' '}
+            Уже есть аккаунт?{' '}
             <Link to="/login" className="font-medium text-primary hover:underline">
-              Sign in
+              Войти
             </Link>
           </p>
         </CardContent>

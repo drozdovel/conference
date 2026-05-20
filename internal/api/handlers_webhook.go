@@ -27,6 +27,8 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		s.onTrackPublished(ctx, event)
 	case "participant_joined":
 		s.onParticipantJoined(ctx, event)
+	case "participant_left":
+		s.onParticipantLeft(ctx, event)
 	case "egress_started", "egress_updated", "egress_ended":
 		s.recording.HandleEgressInfo(ctx, event.GetEgressInfo())
 	case "room_finished":
@@ -62,6 +64,11 @@ func (s *Server) onTrackPublished(ctx context.Context, event *livekit.WebhookEve
 func (s *Server) onParticipantJoined(ctx context.Context, event *livekit.WebhookEvent) {
 	room := event.GetRoom()
 	if room == nil || room.GetName() == "" {
+		return
+	}
+	// A recording egress connects as a participant — it must not be registered
+	// as a meeting participant nor treated as a real join.
+	if p := event.GetParticipant(); p != nil && p.GetKind() == livekit.ParticipantInfo_EGRESS {
 		return
 	}
 	rm, err := s.rooms.GetBySlug(ctx, room.GetName())
@@ -101,6 +108,28 @@ func (s *Server) onParticipantJoined(ctx context.Context, event *livekit.Webhook
 	}
 }
 
+// onParticipantLeft closes a meeting the moment its last human leaves. LiveKit
+// only fires room_finished after an empty-room timeout — and the recording
+// egress, still connected as a hidden participant, can postpone that
+// indefinitely — so a session would otherwise stay 'live' long after the call
+// really ended.
+func (s *Server) onParticipantLeft(ctx context.Context, event *livekit.WebhookEvent) {
+	room := event.GetRoom()
+	if room == nil || room.GetName() == "" {
+		return
+	}
+	parts, err := s.lk.ListParticipants(ctx, room.GetName())
+	if err != nil {
+		// The maintenance sweeper is the backstop if this lookup fails.
+		s.log.Warn("participant left: list participants", "err", err, "room", room.GetName())
+		return
+	}
+	if hasHumanParticipant(parts) {
+		return
+	}
+	s.endEmptyMeeting(ctx, room.GetName())
+}
+
 // onRoomFinished closes a meeting when its LiveKit room ends: it finalizes the
 // recording, ends the meeting session and kicks off transcription of the
 // per-participant audio.
@@ -115,5 +144,7 @@ func (s *Server) onRoomFinished(ctx context.Context, livekitRoom string) {
 		s.log.Error("session: end on room finish", "err", err, "room", livekitRoom)
 		return
 	}
-	s.transcription.TranscribeRoomSession(sess.ID)
+	if err := s.transcription.TranscribeRoomSession(ctx, sess.ID); err != nil {
+		s.log.Error("session: enqueue transcription", "err", err, "session", sess.ID)
+	}
 }

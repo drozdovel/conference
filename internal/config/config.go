@@ -16,7 +16,8 @@ type Config struct {
 	HTTPAddr    string
 	CORSOrigins []string
 
-	DatabaseURL string
+	DatabaseURL      string
+	DatabaseMaxConns int32
 
 	JWTSecret string
 
@@ -72,9 +73,10 @@ func Load() (Config, error) {
 	_ = godotenv.Load()
 
 	cfg := Config{
-		HTTPAddr:    env("HTTP_ADDR", ":8080"),
-		CORSOrigins: splitCSV(env("CORS_ORIGINS", "http://localhost:5173")),
-		DatabaseURL: env("DATABASE_URL", ""),
+		HTTPAddr:         env("HTTP_ADDR", ":8080"),
+		CORSOrigins:      splitCSV(env("CORS_ORIGINS", "http://localhost:5173")),
+		DatabaseURL:      env("DATABASE_URL", ""),
+		DatabaseMaxConns: int32(envInt("DATABASE_MAX_CONNS", 10)),
 
 		JWTSecret: env("JWT_SECRET", ""),
 
@@ -141,6 +143,9 @@ func (c Config) validate() error {
 	}
 	if len(c.JWTSecret) < 16 {
 		return fmt.Errorf("JWT_SECRET must be at least 16 characters")
+	}
+	if c.DatabaseMaxConns <= 0 {
+		return fmt.Errorf("DATABASE_MAX_CONNS must be positive")
 	}
 	return nil
 }

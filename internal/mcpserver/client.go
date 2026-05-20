@@ -1,4 +1,4 @@
-package main
+package mcpserver
 
 import (
 	"bytes"
@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 )
@@ -20,32 +19,26 @@ const (
 	requestTimeout = 30 * time.Second
 )
 
-// Client is a thin, authenticated HTTP client for the Conference admin API. It
-// targets the versioned /api/v1 surface and carries a long-lived API token.
+// Client is a thin HTTP client for the Conference admin API. It targets the
+// versioned /api/v1 surface; it carries no credential of its own — each request
+// is authenticated with the caller's token taken from the context (see auth.go).
 type Client struct {
 	baseURL string
-	token   string
 	http    *http.Client
 }
 
-// NewClient builds a Client from the environment:
-//
-//	CONFERENCE_API_TOKEN  long-lived API token minted in company settings (required)
-//	CONFERENCE_API_URL    backend base URL (optional, default http://localhost:8080)
-func NewClient() (*Client, error) {
-	token := strings.TrimSpace(os.Getenv("CONFERENCE_API_TOKEN"))
-	if token == "" {
-		return nil, errors.New("CONFERENCE_API_TOKEN is required")
-	}
-	base := strings.TrimRight(strings.TrimSpace(os.Getenv("CONFERENCE_API_URL")), "/")
+// newClient builds a Client targeting the Conference API at baseURL. No API
+// token is read or stored — tokens arrive per request, carried by the incoming
+// MCP call (see auth.go).
+func newClient(baseURL string) *Client {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
 		base = defaultBaseURL
 	}
 	return &Client{
 		baseURL: base,
-		token:   token,
 		http:    &http.Client{Timeout: requestTimeout},
-	}, nil
+	}
 }
 
 // apiError is a non-2xx response from the API. Its message carries the status
@@ -78,9 +71,16 @@ func (c *Client) delete(ctx context.Context, path string) (string, error) {
 	return c.do(ctx, http.MethodDelete, path, nil)
 }
 
-// do issues one authenticated request and returns the response body. A non-2xx
-// status becomes an *apiError; transport and decoding failures are wrapped.
+// do issues one authenticated request and returns the response body. The bearer
+// token is taken from ctx, where bearerAuthMiddleware put it; a request that
+// carries none is rejected before any network call. A non-2xx status becomes an
+// *apiError; transport and decoding failures are wrapped.
 func (c *Client) do(ctx context.Context, method, path string, body any) (string, error) {
+	token := tokenFromContext(ctx)
+	if token == "" {
+		return "", errors.New("missing API token: the MCP request carried no 'Authorization: Bearer' header")
+	}
+
 	var reader io.Reader
 	if body != nil {
 		raw, err := json.Marshal(body)
@@ -94,7 +94,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any) (string,
 	if err != nil {
 		return "", fmt.Errorf("build request: %w", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

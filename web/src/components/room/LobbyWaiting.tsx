@@ -68,7 +68,7 @@ export function LobbyWaiting({ slug, requestId, roomName, onAdmitted, onDismiss 
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <DoorClosed className="h-5 w-5" />
-            {phase === 'waiting' ? 'Waiting to be let in' : 'Not admitted'}
+            {phase === 'waiting' ? 'Ожидание входа' : 'Доступ не предоставлен'}
           </CardTitle>
           <CardDescription>{roomName}</CardDescription>
         </CardHeader>
@@ -76,18 +76,18 @@ export function LobbyWaiting({ slug, requestId, roomName, onAdmitted, onDismiss 
           {phase === 'waiting' ? (
             <div className="flex items-center gap-3 text-sm text-muted-foreground">
               <Spinner />
-              <span>The host has been notified — you will join as soon as they admit you.</span>
+              <span>Ведущий получил уведомление — вы войдёте, как только он вас впустит.</span>
             </div>
           ) : (
             <p className="text-sm text-muted-foreground">
               {phase === 'denied'
-                ? 'The host did not admit you to this meeting.'
-                : 'No one admitted you. The host may not be in the meeting yet.'}
+                ? 'Ведущий не впустил вас на эту встречу.'
+                : 'Вас никто не впустил. Возможно, ведущий ещё не присоединился к встрече.'}
             </p>
           )}
           {phase !== 'waiting' ? (
             <Button variant="outline" onClick={onDismiss}>
-              Try again
+              Попробовать снова
             </Button>
           ) : null}
         </CardContent>

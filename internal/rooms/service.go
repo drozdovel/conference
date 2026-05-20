@@ -64,10 +64,6 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Room, error) {
 	if len(in.Description) > maxDescLength {
 		return Room{}, fmt.Errorf("%w: description too long", ErrValidation)
 	}
-	if !in.Type.Valid() {
-		return Room{}, fmt.Errorf("%w: type must be 'conference' or 'permanent'", ErrValidation)
-	}
-
 	maxPeople := in.MaxParticipants
 	if maxPeople <= 0 {
 		maxPeople = defaultMaxPeople
@@ -90,7 +86,6 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Room, error) {
 		Slug:            slug,
 		Name:            name,
 		Description:     strings.TrimSpace(in.Description),
-		Type:            in.Type,
 		Status:          StatusActive,
 		Password:        password,
 		WaitingRoom:     in.WaitingRoom,
@@ -114,6 +109,12 @@ func (s *Service) List(ctx context.Context, companyID uuid.UUID) ([]Room, error)
 // GetByID fetches a room by id within a company.
 func (s *Service) GetByID(ctx context.Context, companyID, id uuid.UUID) (Room, error) {
 	return s.repo.GetByID(ctx, companyID, id)
+}
+
+// GetByIDUnscoped fetches a room by id with no company scope. It is reserved
+// for the room-host control path, which authorizes by a room-scoped token.
+func (s *Service) GetByIDUnscoped(ctx context.Context, id uuid.UUID) (Room, error) {
+	return s.repo.GetByIDUnscoped(ctx, id)
 }
 
 // GetBySlug fetches a room by slug.

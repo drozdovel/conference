@@ -63,3 +63,19 @@ func (c *Client) StopEgress(ctx context.Context, egressID string) error {
 	}
 	return nil
 }
+
+// GetEgress returns the current state of one egress by id. It returns a nil
+// EgressInfo (and nil error) when LiveKit no longer knows the egress — the
+// backstop for reconciling a file whose egress webhook was missed.
+func (c *Client) GetEgress(ctx context.Context, egressID string) (*livekit.EgressInfo, error) {
+	resp, err := c.egress.ListEgress(ctx, &livekit.ListEgressRequest{EgressId: egressID})
+	if err != nil {
+		return nil, fmt.Errorf("list egress %s: %w", egressID, err)
+	}
+	for _, info := range resp.GetItems() {
+		if info.GetEgressId() == egressID {
+			return info, nil
+		}
+	}
+	return nil, nil
+}

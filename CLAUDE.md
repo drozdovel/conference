@@ -32,10 +32,12 @@ frontend with `make web-dev`.
   alias to avoid the name clash.
 - A room's slug is used as the LiveKit room name and as the S3 key prefix for
   its recordings. Keep that identity intact.
-- **MCP server** (`cmd/mcp`): a separate Go binary exposing the admin API to
-  Claude Code as MCP tools over stdio. It is a thin HTTP client of `/api/v1`
-  authenticated by an API token (`CONFERENCE_API_TOKEN`); build with
-  `make mcp-build`.
+- **MCP endpoint** (`internal/mcpserver`): the admin API exposed to MCP clients
+  such as Claude Code, mounted at `POST /mcp` on the API server itself — no
+  separate process or port. It is a Streamable-HTTP MCP service and a thin
+  in-process client of `/api/v1`. It holds no credential of its own — each
+  inbound MCP request must carry an `Authorization: Bearer` token (a `cft_` API
+  token), which is forwarded to the API as the caller's identity.
 
 ## API surface
 
@@ -46,10 +48,10 @@ not a secret).
 
 - Public: `POST /api/v1/auth/register`, `POST /api/v1/auth/login`,
   `GET /api/v1/rooms/{slug}`, `POST /api/v1/rooms/{slug}/join`, room chat,
-  `POST /api/v1/livekit/webhook`, `GET /api/v1/docs` + `openapi.yaml`.
+  `POST /api/v1/media/webhook`, `GET /api/v1/docs` + `openapi.yaml`.
 - Authenticated (Bearer): `GET /api/v1/auth/me`; under `/api/v1/admin` —
   company read/rename, team list/create/update/delete, API tokens
-  list/mint/revoke, rooms CRUD + `reactivate`, `host-token`, participant
+  list/mint/revoke, rooms CRUD + `reactivate`, participant
   `mute`/`remove`, recording `start`/`stop`/`active`, recordings listing,
   presigned URLs, per-room and company-wide meeting sessions
   (`GET /admin/sessions?from&to&roomId&status`). Mutations are admin-only.

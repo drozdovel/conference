@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -13,7 +14,7 @@ import (
 )
 
 const (
-	sessionColumns = `id, room_id, livekit_room, status, started_at, ended_at`
+	sessionColumns = `id, room_id, livekit_room, name, tags, status, started_at, ended_at`
 	messageColumns = `id, room_session_id, participant_identity, participant_name, body, created_at`
 )
 
@@ -56,6 +57,34 @@ func (r *Repository) ByID(ctx context.Context, id uuid.UUID) (Session, error) {
 	return scanSessionOrNotFound(row)
 }
 
+// UpdateMeta sets a session's label. A nil name or nil tags pointer leaves that
+// column unchanged; a non-nil pointer to an empty slice clears the tags. Both
+// are passed as pointers so a nil one encodes as SQL NULL for the COALESCE. It
+// returns ErrNotFound when no row matches.
+func (r *Repository) UpdateMeta(ctx context.Context, id uuid.UUID, name *string, tags *[]string) (Session, error) {
+	row := r.pool.QueryRow(ctx, `
+		UPDATE room_sessions
+		SET name = COALESCE($2, name), tags = COALESCE($3, tags)
+		WHERE id = $1
+		RETURNING `+sessionColumns, id, name, tags)
+	return scanSessionOrNotFound(row)
+}
+
+// Delete removes a meeting session by id. Its chat messages, transcript and
+// participant rows are dropped by the database's ON DELETE CASCADE; recordings
+// are purged separately by the caller, since their stored objects outlive the
+// row. It returns ErrNotFound when no session matches.
+func (r *Repository) Delete(ctx context.Context, id uuid.UUID) error {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM room_sessions WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("delete session: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // EndByRoom marks a room's live session as ended, or returns ErrNotFound.
 func (r *Repository) EndByRoom(ctx context.Context, livekitRoom string) (Session, error) {
 	row := r.pool.QueryRow(ctx, `
@@ -63,6 +92,30 @@ func (r *Repository) EndByRoom(ctx context.Context, livekitRoom string) (Session
 		WHERE livekit_room = $1 AND status = 'live'
 		RETURNING `+sessionColumns, livekitRoom)
 	return scanSessionOrNotFound(row)
+}
+
+// ListLiveStartedBefore returns every live session that started before the
+// given instant. It backs the maintenance sweeper that closes meetings whose
+// LiveKit room emptied without a room_finished webhook.
+func (r *Repository) ListLiveStartedBefore(ctx context.Context, before time.Time) ([]Session, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT `+sessionColumns+` FROM room_sessions
+		WHERE status = 'live' AND started_at < $1
+		ORDER BY started_at`, before)
+	if err != nil {
+		return nil, fmt.Errorf("query live sessions: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Session
+	for rows.Next() {
+		s, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }
 
 // HasLiveByRoom reports whether a room currently has a live session — used to
@@ -80,6 +133,24 @@ func (r *Repository) HasLiveByRoom(ctx context.Context, roomID uuid.UUID) (bool,
 // sessionDurationMS is the SQL expression for a session's duration in
 // milliseconds; a still-live session is measured against now().
 const sessionDurationMS = `EXTRACT(EPOCH FROM (COALESCE(s.ended_at, now()) - s.started_at)) * 1000`
+
+// sessionSearchSQL matches a free-text query against a session's name, its
+// tags, its chat and its transcript. The single ILIKE pattern is bound once
+// and referenced by every clause through the reused %[1]d index.
+const sessionSearchSQL = `(
+		s.name ILIKE $%[1]d
+		OR EXISTS (SELECT 1 FROM unnest(s.tags) AS tag WHERE tag ILIKE $%[1]d)
+		OR EXISTS (SELECT 1 FROM chat_messages c
+			WHERE c.room_session_id = s.id AND c.body ILIKE $%[1]d)
+		OR EXISTS (SELECT 1 FROM transcripts t
+			JOIN transcript_segments g ON g.transcript_id = t.id
+			WHERE t.room_session_id = s.id AND g.text ILIKE $%[1]d))`
+
+// escapeLike escapes the ILIKE metacharacters in a user search term so it is
+// matched literally; backslash is PostgreSQL's default ILIKE escape character.
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
 
 // sessionFilterSQL builds the WHERE clause and its ordered arguments for a
 // company-scoped session query. company_id is always constrained; every other
@@ -109,6 +180,10 @@ func sessionFilterSQL(companyID uuid.UUID, f Filter) (string, []any) {
 	if f.MaxDurationMS != nil {
 		addCond(sessionDurationMS+" <= $%d", *f.MaxDurationMS)
 	}
+	if f.Search != nil {
+		args = append(args, "%"+escapeLike(*f.Search)+"%")
+		conds = append(conds, fmt.Sprintf(sessionSearchSQL, len(args)))
+	}
 	return strings.Join(conds, " AND "), args
 }
 
@@ -131,8 +206,8 @@ func (r *Repository) ListByCompany(ctx context.Context, companyID uuid.UUID, f F
 
 	args = append(args, f.Limit, f.Offset)
 	rows, err := r.pool.Query(ctx, fmt.Sprintf(`
-		SELECT s.id, s.room_id, s.livekit_room, s.status, s.started_at, s.ended_at,
-			r.name, r.slug,
+		SELECT s.id, s.room_id, s.livekit_room, s.name, s.tags, s.status,
+			s.started_at, s.ended_at, r.name, r.slug,
 			(SELECT count(*) FROM chat_messages c WHERE c.room_session_id = s.id),
 			(SELECT count(*) FROM recording_sessions g WHERE g.room_session_id = s.id),
 			COALESCE((SELECT t.status FROM transcripts t WHERE t.room_session_id = s.id), '')
@@ -149,10 +224,13 @@ func (r *Repository) ListByCompany(ctx context.Context, companyID uuid.UUID, f F
 	var out []Summary
 	for rows.Next() {
 		var s Summary
-		if err := rows.Scan(&s.ID, &s.RoomID, &s.LiveKitRoom, &s.Status,
-			&s.StartedAt, &s.EndedAt, &s.RoomName, &s.RoomSlug,
+		if err := rows.Scan(&s.ID, &s.RoomID, &s.LiveKitRoom, &s.Name, &s.Tags,
+			&s.Status, &s.StartedAt, &s.EndedAt, &s.RoomName, &s.RoomSlug,
 			&s.MessageCount, &s.RecordingCount, &s.TranscriptStatus); err != nil {
 			return nil, 0, err
+		}
+		if s.Tags == nil {
+			s.Tags = []string{}
 		}
 		out = append(out, s)
 	}
@@ -238,9 +316,12 @@ type scanner interface {
 
 func scanSession(row scanner) (Session, error) {
 	var s Session
-	if err := row.Scan(&s.ID, &s.RoomID, &s.LiveKitRoom, &s.Status,
-		&s.StartedAt, &s.EndedAt); err != nil {
+	if err := row.Scan(&s.ID, &s.RoomID, &s.LiveKitRoom, &s.Name, &s.Tags,
+		&s.Status, &s.StartedAt, &s.EndedAt); err != nil {
 		return Session{}, err
+	}
+	if s.Tags == nil {
+		s.Tags = []string{}
 	}
 	return s, nil
 }

@@ -53,12 +53,21 @@ func NewS3(cfg config.S3Config) (*S3, error) {
 	return &S3{client: client, bucket: cfg.Bucket}, nil
 }
 
-// PresignGet returns a presigned GET URL valid for ttl.
-func (s *S3) PresignGet(ctx context.Context, key string, ttl time.Duration) (string, error) {
+// PresignDownload returns a presigned GET URL valid for ttl. The URL carries a
+// Content-Disposition response-header override so following it downloads the
+// object as filename instead of rendering it inline. A media element that uses
+// the same URL as a source still plays it normally — Content-Disposition is
+// honoured only for navigations, not for sub-resource loads.
+func (s *S3) PresignDownload(ctx context.Context, key, filename string, ttl time.Duration) (string, error) {
 	if key == "" {
 		return "", fmt.Errorf("empty object key")
 	}
-	u, err := s.client.PresignedGetObject(ctx, s.bucket, key, ttl, url.Values{})
+	params := url.Values{}
+	if filename != "" {
+		params.Set("response-content-disposition",
+			fmt.Sprintf("attachment; filename=%q", filename))
+	}
+	u, err := s.client.PresignedGetObject(ctx, s.bucket, key, ttl, params)
 	if err != nil {
 		return "", fmt.Errorf("presign get %q: %w", key, err)
 	}

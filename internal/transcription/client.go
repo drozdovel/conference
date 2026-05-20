@@ -59,6 +59,8 @@ type Utterance struct {
 type Result struct {
 	Language   string
 	Utterances []Utterance
+	// Dropped counts segments removed as likely hallucinations (see filter.go).
+	Dropped int
 }
 
 // Transcribe sends one audio file and returns its timestamped segments.
@@ -104,6 +106,10 @@ func buildForm(model, language, filename string, audio []byte) (io.Reader, strin
 		{"model", model},
 		{"response_format", "verbose_json"},
 		{"timestamp_granularities[]", "segment"},
+		// temperature 0 is greedy decoding: it makes the result deterministic
+		// and disables Whisper's temperature-fallback ladder, whose random
+		// re-rolls otherwise drop clauses from clean, silence-stripped audio.
+		{"temperature", "0"},
 	}
 	if language != "" {
 		fields = append(fields, [2]string{"language", language})
@@ -129,13 +135,21 @@ func buildForm(model, language, filename string, audio []byte) (io.Reader, strin
 
 // apiResponse is the subset of an OpenAI-spec verbose_json response we use.
 type apiResponse struct {
-	Language string `json:"language"`
-	Text     string `json:"text"`
-	Segments []struct {
-		Start float64 `json:"start"`
-		End   float64 `json:"end"`
-		Text  string  `json:"text"`
-	} `json:"segments"`
+	Language string       `json:"language"`
+	Text     string       `json:"text"`
+	Segments []apiSegment `json:"segments"`
+}
+
+// apiSegment is one timestamped span of a verbose_json response. The three
+// score fields are Whisper quality signals used to drop hallucinated segments;
+// a provider that omits them leaves the segment untouched (see filter.go).
+type apiSegment struct {
+	Start            float64 `json:"start"`
+	End              float64 `json:"end"`
+	Text             string  `json:"text"`
+	NoSpeechProb     float64 `json:"no_speech_prob"`
+	AvgLogprob       float64 `json:"avg_logprob"`
+	CompressionRatio float64 `json:"compression_ratio"`
 }
 
 func parseResult(raw []byte) (Result, error) {
@@ -144,8 +158,20 @@ func parseResult(raw []byte) (Result, error) {
 		return Result{}, fmt.Errorf("decode transcription response: %w", err)
 	}
 
-	out := Result{Language: r.Language}
-	for _, seg := range r.Segments {
+	// With per-segment timestamps we can drop hallucinated segments before
+	// they reach the transcript. A provider that returns only the full text
+	// (e.g. gpt-4o-transcribe) gives us nothing to filter on — keep it as is.
+	if len(r.Segments) == 0 {
+		out := Result{Language: r.Language}
+		if text := strings.TrimSpace(r.Text); text != "" {
+			out.Utterances = append(out.Utterances, Utterance{Text: text})
+		}
+		return out, nil
+	}
+
+	kept, dropped := filterHallucinations(r.Segments)
+	out := Result{Language: r.Language, Dropped: dropped}
+	for _, seg := range kept {
 		text := strings.TrimSpace(seg.Text)
 		if text == "" {
 			continue
@@ -155,12 +181,6 @@ func parseResult(raw []byte) (Result, error) {
 			End:   seg.End,
 			Text:  text,
 		})
-	}
-	// Some providers omit segments and return only the full transcript text.
-	if len(out.Utterances) == 0 {
-		if text := strings.TrimSpace(r.Text); text != "" {
-			out.Utterances = append(out.Utterances, Utterance{Text: text})
-		}
 	}
 	return out, nil
 }

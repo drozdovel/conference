@@ -50,7 +50,7 @@ type Session struct {
 	ID            uuid.UUID     `json:"id"`
 	RoomID        uuid.UUID     `json:"roomId"`
 	RoomSessionID *uuid.UUID    `json:"roomSessionId,omitempty"`
-	LiveKitRoom   string        `json:"livekitRoom"`
+	LiveKitRoom   string        `json:"mediaRoom"`
 	Status        SessionStatus `json:"status"`
 	StartedBy     string        `json:"startedBy"`
 	Error         string        `json:"error,omitempty"`

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { UserPlus, Users } from 'lucide-react'
 import { useAccount } from '@/lib/session'
 import type { User } from '@/lib/types'
+import { USER_ROLE_LABELS } from '@/lib/labels'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -24,18 +25,18 @@ export function TeamSection({ users, onAdded }: Props) {
           <div className="flex flex-col gap-1.5">
             <CardTitle className="flex items-center gap-2">
               <Users className="h-4 w-4 text-muted-foreground" />
-              Team
+              Команда
             </CardTitle>
             <CardDescription>
               {isAdmin
-                ? 'Everyone here can create and run rooms.'
-                : 'People in your company workspace.'}
+                ? 'Все участники здесь могут создавать и проводить встречи.'
+                : 'Люди в рабочем пространстве вашей компании.'}
             </CardDescription>
           </div>
           {isAdmin ? (
             <Button size="sm" onClick={() => setAddOpen(true)}>
               <UserPlus className="h-3.5 w-3.5" />
-              Add user
+              Добавить пользователя
             </Button>
           ) : null}
         </div>
@@ -55,14 +56,14 @@ export function TeamSection({ users, onAdded }: Props) {
                   {user.name}
                   {user.id === account.user.id ? (
                     <span className="ml-1.5 text-xs font-normal text-muted-foreground">
-                      (you)
+                      (вы)
                     </span>
                   ) : null}
                 </p>
                 <p className="truncate text-xs text-muted-foreground">{user.email}</p>
               </div>
               <Badge variant={user.role === 'admin' ? 'default' : 'outline'}>
-                {user.role}
+                {USER_ROLE_LABELS[user.role]}
               </Badge>
             </li>
           ))}

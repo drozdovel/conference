@@ -16,5 +16,8 @@ web/.vite/
 
 # misc
 *.log
+.e2e/
 .DS_Store
 pgdata/
+# downloaded meeting recordings for local inspection
+session-audio/

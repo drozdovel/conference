@@ -49,10 +49,10 @@ export function useRoomChat(panelOpen: boolean, onOpenPanel: () => void): RoomCh
 
     setUnreadCount((n) => n + incoming.length)
     for (const m of incoming) {
-      const who = m.from?.name || m.from?.identity || 'Guest'
+      const who = m.from?.name || m.from?.identity || 'Гость'
       toast.message(who, {
         description: m.message,
-        action: { label: 'Open chat', onClick: () => openRef.current() },
+        action: { label: 'Открыть чат', onClick: () => openRef.current() },
       })
     }
   }, [chatMessages, panelOpen])

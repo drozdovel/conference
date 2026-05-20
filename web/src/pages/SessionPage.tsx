@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft } from 'lucide-react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import { ArrowLeft, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import type { SessionDetail } from '@/lib/types'
-import { PageSpinner } from '@/components/ui/spinner'
+import { Button } from '@/components/ui/button'
+import { PageSpinner, Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SessionVideo } from '@/components/session/SessionVideo'
 import { SessionInfo } from '@/components/session/SessionInfo'
@@ -17,10 +18,12 @@ const POLL_MS = 5000
  *  transcript and chat log in tabs below. */
 export function SessionPage() {
   const { roomId = '', sessionId = '' } = useParams()
+  const navigate = useNavigate()
   const [detail, setDetail] = useState<SessionDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
+  const [deleting, setDeleting] = useState(false)
 
   const load = useCallback(async () => {
     try {
@@ -29,7 +32,7 @@ export function SessionPage() {
       if (err instanceof ApiError && err.status === 404) {
         setNotFound(true)
       } else {
-        toast.error(err instanceof Error ? err.message : 'Failed to load session')
+        toast.error(err instanceof Error ? err.message : 'Не удалось загрузить встречу')
       }
     } finally {
       setLoading(false)
@@ -56,32 +59,67 @@ export function SessionPage() {
     [detail],
   )
 
+  const saveLabel = useCallback(
+    async ({ name, tags }: { name: string; tags: string[] }) => {
+      try {
+        const updated = await api.updateSession(sessionId, { name, tags })
+        setDetail((d) =>
+          d ? { ...d, session: { ...d.session, name: updated.name, tags: updated.tags } } : d,
+        )
+        toast.success('Встреча помечена')
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Не удалось сохранить метку')
+      }
+    },
+    [sessionId],
+  )
+
   async function transcribe() {
     if (transcribing) return
     setTranscribing(true)
     try {
       await api.transcribeSession(sessionId)
-      toast.success('Transcription started')
+      toast.success('Расшифровка запущена')
       await load()
     } catch (err) {
       if (err instanceof ApiError && err.status === 501) {
-        toast.error('Transcription is not configured on the server')
+        toast.error('Расшифровка не настроена на сервере')
       } else {
-        toast.error(err instanceof Error ? err.message : 'Failed to start transcription')
+        toast.error(err instanceof Error ? err.message : 'Не удалось запустить расшифровку')
       }
     } finally {
       setTranscribing(false)
     }
   }
 
-  if (loading) return <PageSpinner label="Loading session…" />
+  async function remove() {
+    if (deleting) return
+    if (
+      !window.confirm(
+        'Удалить эту встречу? Чат, расшифровка и записи будут удалены безвозвратно.',
+      )
+    ) {
+      return
+    }
+    setDeleting(true)
+    try {
+      await api.deleteSession(sessionId)
+      toast.success('Встреча удалена')
+      navigate(`/rooms/${roomId}`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Не удалось удалить встречу')
+      setDeleting(false)
+    }
+  }
+
+  if (loading) return <PageSpinner label="Загрузка встречи…" />
 
   if (notFound || !detail) {
     return (
       <div className="mx-auto max-w-4xl px-8 py-10">
         <BackLink roomId={roomId} />
         <p className="py-20 text-center text-sm text-muted-foreground">
-          This session does not exist.
+          Такой встречи не существует.
         </p>
       </div>
     )
@@ -91,18 +129,37 @@ export function SessionPage() {
     <div className="mx-auto max-w-4xl px-8 py-10">
       <BackLink roomId={roomId} />
 
-      <h1 className="mb-6 mt-4 text-2xl font-semibold tracking-tight">Session review</h1>
+      <div className="mb-6 mt-4 flex items-start justify-between gap-4">
+        <h1 className="text-2xl font-semibold tracking-tight">
+          {detail.session.name || 'Просмотр встречи'}
+        </h1>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={remove}
+          disabled={deleting || detail.session.status === 'live'}
+          title={
+            detail.session.status === 'live'
+              ? 'Нельзя удалить встречу, которая ещё идёт'
+              : undefined
+          }
+          className="shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+        >
+          {deleting ? <Spinner /> : <Trash2 className="h-4 w-4" />}
+          Удалить встречу
+        </Button>
+      </div>
 
       <div className="grid gap-5 lg:grid-cols-[1.6fr_1fr]">
         <SessionVideo file={compositeVideo} />
-        <SessionInfo detail={detail} />
+        <SessionInfo detail={detail} onSaveLabel={saveLabel} />
       </div>
 
       <div className="mt-8">
         <Tabs defaultValue="transcript">
           <TabsList>
-            <TabsTrigger value="transcript">Transcript</TabsTrigger>
-            <TabsTrigger value="chat">Chat ({detail.chat.length})</TabsTrigger>
+            <TabsTrigger value="transcript">Расшифровка</TabsTrigger>
+            <TabsTrigger value="chat">Чат ({detail.chat.length})</TabsTrigger>
           </TabsList>
           <TabsContent value="transcript">
             <SessionTranscript
@@ -127,7 +184,7 @@ function BackLink({ roomId }: { roomId: string }) {
       className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
     >
       <ArrowLeft className="h-4 w-4" />
-      Back to room
+      Назад к комнате
     </Link>
   )
 }

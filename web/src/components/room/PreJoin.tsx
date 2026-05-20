@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { PasswordInput } from '@/components/ui/password-input'
 import { Spinner } from '@/components/ui/spinner'
 
 const NAME_KEY = 'conference.display.name'
@@ -17,11 +18,10 @@ export interface JoinOptions {
 
 interface Props {
   room: PublicRoom
-  intendsHost: boolean
   onJoin: (name: string, options: JoinOptions, password: string) => Promise<void>
 }
 
-export function PreJoin({ room, intendsHost, onJoin }: Props) {
+export function PreJoin({ room, onJoin }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null)
   const streamRef = useRef<MediaStream | null>(null)
   const [name, setName] = useState(() => localStorage.getItem(NAME_KEY) ?? '')
@@ -31,8 +31,16 @@ export function PreJoin({ room, intendsHost, onJoin }: Props) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // A host joins through the admin token path, which never checks a password.
-  const needsPassword = room.requiresPassword && !intendsHost
+  // The single room link takes an optional password: the correct one admits
+  // the joiner straight away as a host, a blank one makes them a guest. The
+  // field only appears when the room actually has a password set.
+  const showPassword = room.requiresPassword
+
+  // joinLabel reflects what submitting will actually do.
+  function joinLabel(): string {
+    if (room.requiresPassword && password.trim()) return 'Войти как ведущий'
+    return room.waitingRoom ? 'Запросить вход' : 'Войти в комнату'
+  }
 
   // Maintain a local preview stream that mirrors the camera/mic toggles.
   useEffect(() => {
@@ -71,10 +79,6 @@ export function PreJoin({ room, intendsHost, onJoin }: Props) {
     e.preventDefault()
     const trimmed = name.trim()
     if (!trimmed || busy) return
-    if (needsPassword && !password) {
-      setError('This room requires a password.')
-      return
-    }
     setBusy(true)
     setError(null)
     localStorage.setItem(NAME_KEY, trimmed)
@@ -82,7 +86,7 @@ export function PreJoin({ room, intendsHost, onJoin }: Props) {
       await onJoin(trimmed, { camera, microphone }, password)
       stopStream()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to join the room')
+      setError(err instanceof Error ? err.message : 'Не удалось войти в комнату')
     } finally {
       setBusy(false)
     }
@@ -94,7 +98,7 @@ export function PreJoin({ room, intendsHost, onJoin }: Props) {
         <CardHeader>
           <CardTitle>{room.name}</CardTitle>
           <CardDescription>
-            {room.description || (intendsHost ? 'You are joining as host.' : 'Enter your name to join.')}
+            {room.description || 'Введите ваше имя, чтобы войти.'}
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -109,7 +113,7 @@ export function PreJoin({ room, intendsHost, onJoin }: Props) {
               />
             ) : (
               <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-                Camera off
+                Камера выключена
               </div>
             )}
           </div>
@@ -120,7 +124,7 @@ export function PreJoin({ room, intendsHost, onJoin }: Props) {
               variant={camera ? 'secondary' : 'outline'}
               size="icon"
               onClick={() => setCamera((v) => !v)}
-              title={camera ? 'Turn camera off' : 'Turn camera on'}
+              title={camera ? 'Выключить камеру' : 'Включить камеру'}
             >
               {camera ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
             </Button>
@@ -129,7 +133,7 @@ export function PreJoin({ room, intendsHost, onJoin }: Props) {
               variant={microphone ? 'secondary' : 'outline'}
               size="icon"
               onClick={() => setMicrophone((v) => !v)}
-              title={microphone ? 'Mute microphone' : 'Unmute microphone'}
+              title={microphone ? 'Выключить микрофон' : 'Включить микрофон'}
             >
               {microphone ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
             </Button>
@@ -137,7 +141,7 @@ export function PreJoin({ room, intendsHost, onJoin }: Props) {
 
           <form className="flex flex-col gap-4" onSubmit={submit}>
             <div className="flex flex-col gap-2">
-              <Label htmlFor="display-name">Your name</Label>
+              <Label htmlFor="display-name">Ваше имя</Label>
               <Input
                 id="display-name"
                 autoFocus
@@ -147,17 +151,22 @@ export function PreJoin({ room, intendsHost, onJoin }: Props) {
                 maxLength={80}
               />
             </div>
-            {needsPassword ? (
+            {showPassword ? (
               <div className="flex flex-col gap-2">
-                <Label htmlFor="room-password">Room password</Label>
-                <Input
+                <Label htmlFor="room-password">Пароль комнаты</Label>
+                <PasswordInput
                   id="room-password"
-                  type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Required to join"
+                  placeholder="Оставьте пустым, чтобы войти гостем"
                   autoComplete="off"
                 />
+                <p className="text-xs text-muted-foreground">
+                  Введите пароль, чтобы войти как ведущий.{' '}
+                  {room.waitingRoom
+                    ? 'Оставьте поле пустым, чтобы подождать в зале ожидания, пока ведущий вас впустит.'
+                    : 'Оставьте поле пустым, чтобы войти гостем.'}
+                </p>
               </div>
             ) : null}
             {error ? <p className="text-sm text-destructive">{error}</p> : null}
@@ -168,7 +177,7 @@ export function PreJoin({ room, intendsHost, onJoin }: Props) {
               className={cn(busy && 'opacity-80')}
             >
               {busy ? <Spinner /> : null}
-              {intendsHost ? 'Join as host' : room.waitingRoom ? 'Ask to join' : 'Join room'}
+              {joinLabel()}
             </Button>
           </form>
         </CardContent>

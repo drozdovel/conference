@@ -27,11 +27,14 @@ const (
 // Valid reports whether s is a recognised session status.
 func (s Status) Valid() bool { return s == StatusLive || s == StatusEnded }
 
-// Session is one meeting occurrence in a room.
+// Session is one meeting occurrence in a room. Name and Tags are an optional
+// label a host or admin sets to mark and later find the meeting.
 type Session struct {
 	ID          uuid.UUID  `json:"id"`
 	RoomID      uuid.UUID  `json:"roomId"`
-	LiveKitRoom string     `json:"livekitRoom"`
+	LiveKitRoom string     `json:"mediaRoom"`
+	Name        string     `json:"name"`
+	Tags        []string   `json:"tags"`
 	Status      Status     `json:"status"`
 	StartedAt   time.Time  `json:"startedAt"`
 	EndedAt     *time.Time `json:"endedAt,omitempty"`
@@ -63,10 +66,12 @@ type ChatMessage struct {
 // pointer is not applied, and Limit/Offset are clamped by the service.
 //
 // MinDurationMS / MaxDurationMS bound a session's duration in milliseconds; a
-// live session's duration is measured against now().
+// live session's duration is measured against now(). Search is a free-text
+// query matched against a session's name, tags, chat and transcript.
 type Filter struct {
 	RoomID        *uuid.UUID
 	Status        *Status
+	Search        *string
 	From          *time.Time
 	To            *time.Time
 	MinDurationMS *int

@@ -24,15 +24,15 @@ interface Props {
 }
 
 const ROLE_OPTIONS: { value: UserRole; title: string; hint: string; icon: typeof Shield }[] = [
-  { value: 'admin', title: 'Admin', hint: 'Full company management', icon: Shield },
-  { value: 'member', title: 'Member', hint: 'Rooms and sessions only', icon: UserIcon },
+  { value: 'admin', title: 'Администратор', hint: 'Полное управление компанией', icon: Shield },
+  { value: 'member', title: 'Участник', hint: 'Только комнаты и сессии', icon: UserIcon },
 ]
 
 const EXPIRY_OPTIONS: { value: number; label: string }[] = [
-  { value: 0, label: 'Never' },
-  { value: 30, label: '30 days' },
-  { value: 90, label: '90 days' },
-  { value: 365, label: '1 year' },
+  { value: 0, label: 'Никогда' },
+  { value: 30, label: '30 дней' },
+  { value: 90, label: '90 дней' },
+  { value: 365, label: '1 год' },
 ]
 
 /** CreateTokenDialog mints a long-lived API token. The plaintext secret is
@@ -67,9 +67,9 @@ export function CreateTokenDialog({ open, onOpenChange, onCreated }: Props) {
       const minted = await api.createApiToken({ name: name.trim(), role, expiresInDays })
       onCreated(minted.token)
       setSecret(minted.secret)
-      toast.success('API token created')
+      toast.success('API-токен создан')
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to create the token')
+      toast.error(err instanceof Error ? err.message : 'Не удалось создать токен')
     } finally {
       setBusy(false)
     }
@@ -80,9 +80,9 @@ export function CreateTokenDialog({ open, onOpenChange, onCreated }: Props) {
     try {
       await navigator.clipboard.writeText(secret)
       setCopied(true)
-      toast.success('Secret copied to clipboard')
+      toast.success('Секрет скопирован в буфер обмена')
     } catch {
-      toast.error('Could not copy — select the secret and copy it manually')
+      toast.error('Не удалось скопировать — выделите секрет и скопируйте вручную')
     }
   }
 
@@ -97,9 +97,9 @@ export function CreateTokenDialog({ open, onOpenChange, onCreated }: Props) {
         {secret ? (
           <>
             <DialogHeader>
-              <DialogTitle>Copy your API token</DialogTitle>
+              <DialogTitle>Скопируйте свой API-токен</DialogTitle>
               <DialogDescription>
-                This secret is shown only once and cannot be retrieved later.
+                Этот секрет показывается только один раз, и его нельзя получить позже.
               </DialogDescription>
             </DialogHeader>
             <div className="flex flex-col gap-3">
@@ -112,40 +112,40 @@ export function CreateTokenDialog({ open, onOpenChange, onCreated }: Props) {
                 </Button>
               </div>
               <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                You won't be able to see this secret again. If you lose it, revoke the token
-                and create a new one.
+                Вы больше не сможете увидеть этот секрет. Если потеряете его, отзовите токен
+                и создайте новый.
               </p>
             </div>
             <DialogFooter>
               <Button type="button" onClick={() => onOpenChange(false)}>
-                Done
+                Готово
               </Button>
             </DialogFooter>
           </>
         ) : (
           <>
             <DialogHeader>
-              <DialogTitle>Create an API token</DialogTitle>
+              <DialogTitle>Создать API-токен</DialogTitle>
               <DialogDescription>
-                A long-lived credential for Claude Code and the MCP server. It acts with the
-                role you choose.
+                Долгоживущие учётные данные для Claude Code и MCP-сервера. Токен действует с
+                выбранной вами ролью.
               </DialogDescription>
             </DialogHeader>
             <form className="flex flex-col gap-4" onSubmit={onSubmit}>
               <div className="flex flex-col gap-2">
-                <Label htmlFor="token-name">Name</Label>
+                <Label htmlFor="token-name">Имя</Label>
                 <Input
                   id="token-name"
                   autoFocus
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="Claude Code — laptop"
+                  placeholder="Claude Code — ноутбук"
                   maxLength={120}
                 />
               </div>
 
               <div className="flex flex-col gap-2">
-                <Label>Role</Label>
+                <Label>Роль</Label>
                 <div className="grid grid-cols-2 gap-3">
                   {ROLE_OPTIONS.map((opt) => {
                     const Icon = opt.icon
@@ -177,7 +177,7 @@ export function CreateTokenDialog({ open, onOpenChange, onCreated }: Props) {
               </div>
 
               <div className="flex flex-col gap-2">
-                <Label>Expires</Label>
+                <Label>Срок действия</Label>
                 <div className="grid grid-cols-4 gap-2">
                   {EXPIRY_OPTIONS.map((opt) => {
                     const selected = expiresInDays === opt.value
@@ -207,11 +207,11 @@ export function CreateTokenDialog({ open, onOpenChange, onCreated }: Props) {
                   onClick={() => onOpenChange(false)}
                   disabled={busy}
                 >
-                  Cancel
+                  Отмена
                 </Button>
                 <Button type="submit" disabled={busy || !ready}>
                   {busy ? <Spinner /> : null}
-                  Create token
+                  Создать токен
                 </Button>
               </DialogFooter>
             </form>

@@ -1,10 +1,11 @@
 import { useState } from 'react'
-import { Copy, Eye, EyeOff, RotateCcw, Save, Trash2 } from 'lucide-react'
+import { ChevronDown, Copy, Eye, EyeOff, RotateCcw, Save, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
 import type { Room } from '@/lib/types'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
@@ -19,8 +20,10 @@ interface Props {
 }
 
 /** RoomSettingsForm edits a room's name, link slug, password, waiting room and
- *  capacity, and archives or reactivates it. */
+ *  capacity, and archives or reactivates it. It is collapsed by default so the
+ *  room page leads with its waiting room and meeting history. */
 export function RoomSettingsForm({ room, onUpdated, onArchived }: Props) {
+  const [expanded, setExpanded] = useState(false)
   const [name, setName] = useState(room.name)
   const [description, setDescription] = useState(room.description)
   const [slug, setSlug] = useState(room.slug)
@@ -57,14 +60,14 @@ export function RoomSettingsForm({ room, onUpdated, onArchived }: Props) {
       })
       onUpdated(updated)
       setSlug(updated.slug)
-      toast.success('Room settings saved')
+      toast.success('Настройки комнаты сохранены')
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setSlugError(err.message)
       } else if (err instanceof ApiError && err.status === 400) {
         setSlugError(err.message)
       }
-      toast.error(err instanceof Error ? err.message : 'Failed to save room')
+      toast.error(err instanceof Error ? err.message : 'Не удалось сохранить комнату')
     } finally {
       setBusy(false)
     }
@@ -73,15 +76,18 @@ export function RoomSettingsForm({ room, onUpdated, onArchived }: Props) {
   async function copyPassword() {
     try {
       await navigator.clipboard.writeText(password)
-      toast.success('Password copied')
+      toast.success('Пароль скопирован')
     } catch {
-      toast.message('Room password', { description: password })
+      toast.message('Пароль комнаты', { description: password })
     }
   }
 
   async function toggleArchive() {
     const next = archived ? 'reactivate' : 'archive'
-    if (next === 'archive' && !confirm(`Archive "${room.name}"? Guests can no longer join.`)) {
+    if (
+      next === 'archive' &&
+      !confirm(`Архивировать «${room.name}»? Гости больше не смогут присоединиться.`)
+    ) {
       return
     }
     setArchiving(true)
@@ -92,10 +98,16 @@ export function RoomSettingsForm({ room, onUpdated, onArchived }: Props) {
       onArchived(updated)
       if (archived) {
         onUpdated(updated)
-        toast.success('Room reactivated')
+        toast.success('Комната восстановлена')
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : `Failed to ${next} room`)
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : next === 'archive'
+            ? 'Не удалось архивировать комнату'
+            : 'Не удалось восстановить комнату',
+      )
     } finally {
       setArchiving(false)
     }
@@ -103,144 +115,162 @@ export function RoomSettingsForm({ room, onUpdated, onArchived }: Props) {
 
   return (
     <Card>
-      <CardHeader>
-        <CardTitle>Settings</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <form className="flex flex-col gap-5" onSubmit={save}>
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="room-name">Name</Label>
-            <Input
-              id="room-name"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              maxLength={120}
-            />
-          </div>
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 p-5 text-left"
+        aria-expanded={expanded}
+      >
+        <span className="font-semibold leading-tight tracking-tight">Настройки</span>
+        <ChevronDown
+          className={cn(
+            'h-4 w-4 shrink-0 text-muted-foreground transition-transform',
+            expanded && 'rotate-180',
+          )}
+        />
+      </button>
 
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="room-desc">Description</Label>
-            <Textarea
-              id="room-desc"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              maxLength={2000}
-            />
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="room-slug">Join link</Label>
-            <div className="flex items-center gap-1.5">
-              <span className="shrink-0 font-mono text-sm text-muted-foreground">/r/</span>
+      {expanded ? (
+        <div className="border-t border-border p-5">
+          <form className="flex flex-col gap-5" onSubmit={save}>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="room-name">Название</Label>
               <Input
-                id="room-slug"
-                value={slug}
-                onChange={(e) => {
-                  setSlug(e.target.value)
-                  setSlugError(null)
-                }}
-                placeholder="alexey-personal"
-                className="font-mono"
+                id="room-name"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                maxLength={120}
               />
             </div>
-            {slugError ? (
-              <p className="text-xs text-destructive">{slugError}</p>
-            ) : (
+
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="room-desc">Описание</Label>
+              <Textarea
+                id="room-desc"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                maxLength={2000}
+              />
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="room-slug">Ссылка для входа</Label>
+              <div className="flex items-center gap-1.5">
+                <span className="shrink-0 font-mono text-sm text-muted-foreground">/r/</span>
+                <Input
+                  id="room-slug"
+                  value={slug}
+                  onChange={(e) => {
+                    setSlug(e.target.value)
+                    setSlugError(null)
+                  }}
+                  placeholder="alexey-personal"
+                  className="font-mono"
+                />
+              </div>
+              {slugError ? (
+                <p className="text-xs text-destructive">{slugError}</p>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  3–40 строчных букв, цифр и дефисов. При изменении старые ссылки перестанут работать.
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="room-password">Пароль</Label>
+              <div className="flex items-center gap-1.5">
+                <Input
+                  id="room-password"
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Без пароля — войти сможет любой по ссылке"
+                  maxLength={100}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={() => setShowPassword((v) => !v)}
+                  title={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
+                >
+                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={copyPassword}
+                  disabled={!password}
+                  title="Скопировать пароль"
+                >
+                  <Copy className="h-4 w-4" />
+                </Button>
+              </div>
               <p className="text-xs text-muted-foreground">
-                3–40 lowercase letters, digits and hyphens. Changing it breaks old links.
+                Каждый, кто введёт этот пароль, входит как ведущий. Гости, оставившие
+                поле пустым, ждут в зале ожидания, пока ведущий не впустит их.
               </p>
-            )}
-          </div>
+            </div>
 
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="room-password">Password</Label>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <Label htmlFor="room-waiting">Зал ожидания</Label>
+                <p className="text-xs text-muted-foreground">
+                  Гости ждут в зале ожидания, пока вы не впустите их.
+                </p>
+              </div>
+              <Switch id="room-waiting" checked={waitingRoom} onCheckedChange={setWaitingRoom} />
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="room-max">Макс. участников</Label>
               <Input
-                id="room-password"
-                type={showPassword ? 'text' : 'password'}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="No password — anyone with the link can join"
-                maxLength={100}
+                id="room-max"
+                type="number"
+                min={2}
+                max={500}
+                value={maxParticipants}
+                onChange={(e) => setMaxParticipants(Number(e.target.value))}
+                className="w-32"
               />
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                onClick={() => setShowPassword((v) => !v)}
-                title={showPassword ? 'Hide password' : 'Show password'}
-              >
-                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                onClick={copyPassword}
-                disabled={!password}
-                title="Copy password"
-              >
-                <Copy className="h-4 w-4" />
+            </div>
+
+            <div className="flex justify-end">
+              <Button type="submit" disabled={busy || !dirty || !name.trim()}>
+                {busy ? <Spinner /> : <Save className="h-4 w-4" />}
+                Сохранить изменения
               </Button>
             </div>
-          </div>
+          </form>
+
+          <Separator className="my-5" />
 
           <div className="flex items-center justify-between gap-4">
-            <div>
-              <Label htmlFor="room-waiting">Waiting room</Label>
-              <p className="text-xs text-muted-foreground">
-                Guests wait in a lobby until you admit them.
-              </p>
-            </div>
-            <Switch id="room-waiting" checked={waitingRoom} onCheckedChange={setWaitingRoom} />
-          </div>
-
-          <div className="flex flex-col gap-2">
-            <Label htmlFor="room-max">Max participants</Label>
-            <Input
-              id="room-max"
-              type="number"
-              min={2}
-              max={500}
-              value={maxParticipants}
-              onChange={(e) => setMaxParticipants(Number(e.target.value))}
-              className="w-32"
-            />
-          </div>
-
-          <div className="flex justify-end">
-            <Button type="submit" disabled={busy || !dirty || !name.trim()}>
-              {busy ? <Spinner /> : <Save className="h-4 w-4" />}
-              Save changes
+            <p className="text-sm text-muted-foreground">
+              {archived
+                ? 'Эта комната в архиве — гости не могут присоединиться.'
+                : 'Архивирование закрывает вход, но сохраняет комнату и её историю.'}
+            </p>
+            <Button
+              type="button"
+              variant={archived ? 'outline' : 'destructive'}
+              disabled={archiving}
+              onClick={toggleArchive}
+            >
+              {archiving ? (
+                <Spinner />
+              ) : archived ? (
+                <RotateCcw className="h-4 w-4" />
+              ) : (
+                <Trash2 className="h-4 w-4" />
+              )}
+              {archived ? 'Восстановить' : 'Архивировать'}
             </Button>
           </div>
-        </form>
-
-        <Separator className="my-5" />
-
-        <div className="flex items-center justify-between gap-4">
-          <p className="text-sm text-muted-foreground">
-            {archived
-              ? 'This room is archived — guests cannot join.'
-              : 'Archiving stops new joins but keeps the room and its history.'}
-          </p>
-          <Button
-            type="button"
-            variant={archived ? 'outline' : 'destructive'}
-            disabled={archiving}
-            onClick={toggleArchive}
-          >
-            {archiving ? (
-              <Spinner />
-            ) : archived ? (
-              <RotateCcw className="h-4 w-4" />
-            ) : (
-              <Trash2 className="h-4 w-4" />
-            )}
-            {archived ? 'Reactivate' : 'Archive'}
-          </Button>
         </div>
-      </CardContent>
+      ) : null}
     </Card>
   )
 }

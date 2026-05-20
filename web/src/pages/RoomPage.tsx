@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useParams, useSearchParams } from 'react-router-dom'
+import { useParams } from 'react-router-dom'
 import { api, ApiError } from '@/lib/api'
 import type { JoinResponse, PublicRoom } from '@/lib/types'
 import { PageSpinner } from '@/components/ui/spinner'
@@ -22,8 +22,6 @@ interface Waiting {
 
 export function RoomPage() {
   const { slug = '' } = useParams()
-  const [searchParams] = useSearchParams()
-  const hostRoomId = searchParams.get('host')
 
   const [room, setRoom] = useState<PublicRoom | null>(null)
   const [session, setSession] = useState<ActiveSession | null>(null)
@@ -39,7 +37,9 @@ export function RoomPage() {
         if (cancelled) return
         const notFound = err instanceof ApiError && err.status === 404
         setLoadError(
-          notFound ? 'This room does not exist or has been archived.' : 'Failed to load the room.',
+          notFound
+            ? 'Такой комнаты не существует или она была архивирована.'
+            : 'Не удалось загрузить комнату.',
         )
       })
     return () => {
@@ -47,15 +47,11 @@ export function RoomPage() {
     }
   }, [slug])
 
-  // join requests a token: a host always gets one straight away, while a guest
-  // may instead be parked in the waiting room.
+  // join requests a token through the single room link: the correct password
+  // admits a host straight away, while a guest is admitted at once or instead
+  // parked in the waiting room.
   const join = useCallback(
     async (name: string, options: JoinOptions, password: string) => {
-      if (hostRoomId) {
-        const result = await api.hostToken(hostRoomId, name)
-        setSession({ join: result, options })
-        return
-      }
       const result = await api.join(slug, name, password)
       if (result.status === 'admitted') {
         setSession({ join: result.join, options })
@@ -63,7 +59,7 @@ export function RoomPage() {
         setWaiting({ requestId: result.requestId, options })
       }
     },
-    [slug, hostRoomId],
+    [slug],
   )
 
   const admitted = useCallback(
@@ -80,24 +76,17 @@ export function RoomPage() {
   if (loadError) {
     return (
       <RoomMessage
-        title="Room unavailable"
+        title="Комната недоступна"
         body={loadError}
-        action={{ label: 'Back', to: '/rooms' }}
+        action={{ label: 'Назад', to: '/rooms' }}
       />
     )
   }
   if (!room) {
-    return <PageSpinner label="Loading room…" />
+    return <PageSpinner label="Загрузка комнаты…" />
   }
   if (session) {
-    return (
-      <Conference
-        session={session.join}
-        options={session.options}
-        hostRoomId={hostRoomId}
-        onLeave={leave}
-      />
-    )
+    return <Conference session={session.join} options={session.options} onLeave={leave} />
   }
   if (waiting) {
     return (
@@ -110,5 +99,5 @@ export function RoomPage() {
       />
     )
   }
-  return <PreJoin room={room} intendsHost={hostRoomId !== null} onJoin={join} />
+  return <PreJoin room={room} onJoin={join} />
 }

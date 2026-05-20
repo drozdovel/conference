@@ -59,6 +59,18 @@ func (c *Client) ListParticipants(ctx context.Context, room string) ([]*livekit.
 	return resp.GetParticipants(), nil
 }
 
+// GetParticipant returns one live participant in a room.
+func (c *Client) GetParticipant(ctx context.Context, room, identity string) (*livekit.ParticipantInfo, error) {
+	p, err := c.room.GetParticipant(ctx, &livekit.RoomParticipantIdentity{
+		Room:     room,
+		Identity: identity,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("get participant: %w", err)
+	}
+	return p, nil
+}
+
 // RemoveParticipant disconnects a participant from a room.
 func (c *Client) RemoveParticipant(ctx context.Context, room, identity string) error {
 	_, err := c.room.RemoveParticipant(ctx, &livekit.RoomParticipantIdentity{
@@ -74,12 +86,9 @@ func (c *Client) RemoveParticipant(ctx context.Context, room, identity string) e
 // MuteParticipantAudio server-mutes every audio track a participant publishes
 // and reports how many tracks were affected.
 func (c *Client) MuteParticipantAudio(ctx context.Context, room, identity string) (int, error) {
-	p, err := c.room.GetParticipant(ctx, &livekit.RoomParticipantIdentity{
-		Room:     room,
-		Identity: identity,
-	})
+	p, err := c.GetParticipant(ctx, room, identity)
 	if err != nil {
-		return 0, fmt.Errorf("get participant: %w", err)
+		return 0, err
 	}
 
 	muted := 0

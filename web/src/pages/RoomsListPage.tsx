@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
-  CalendarClock,
-  Infinity as InfinityIcon,
+  ExternalLink,
   Link2,
   Lock,
-  LogIn,
   Plus,
   RotateCcw,
   Trash2,
@@ -15,7 +13,6 @@ import { toast } from 'sonner'
 import { api } from '@/lib/api'
 import type { Room } from '@/lib/types'
 import { cn, formatDateTime } from '@/lib/utils'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import { PageSpinner } from '@/components/ui/spinner'
@@ -31,7 +28,7 @@ export function RoomsListPage() {
     try {
       setRooms(await api.listRooms())
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to load rooms')
+      toast.error(err instanceof Error ? err.message : 'Не удалось загрузить комнаты')
     } finally {
       setLoading(false)
     }
@@ -41,28 +38,31 @@ export function RoomsListPage() {
     void load()
   }, [load])
 
-  function joinAsHost(room: Room) {
-    navigate(`/r/${room.slug}?host=${room.id}`)
+  // Every room has a single entry link; open it in a new tab so the rooms
+  // list stays put behind it. On the pre-join screen the room's password
+  // decides host vs. guest.
+  function openRoom(room: Room) {
+    window.open(`/r/${room.slug}`, '_blank', 'noopener')
   }
 
-  async function copyGuestLink(room: Room) {
+  async function copyLink(room: Room) {
     const url = `${window.location.origin}/r/${room.slug}`
     try {
       await navigator.clipboard.writeText(url)
-      toast.success('Guest link copied')
+      toast.success('Ссылка скопирована')
     } catch {
-      toast.message('Guest link', { description: url })
+      toast.message('Ссылка на комнату', { description: url })
     }
   }
 
   async function archive(room: Room) {
-    if (!confirm(`Archive "${room.name}"? Guests will no longer be able to join.`)) return
+    if (!confirm(`Архивировать «${room.name}»? Гости больше не смогут присоединиться.`)) return
     try {
       const updated = await api.archiveRoom(room.id)
       setRooms((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))
-      toast.success('Room archived')
+      toast.success('Комната архивирована')
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to archive room')
+      toast.error(err instanceof Error ? err.message : 'Не удалось архивировать комнату')
     }
   }
 
@@ -70,9 +70,9 @@ export function RoomsListPage() {
     try {
       const updated = await api.reactivateRoom(room.id)
       setRooms((prev) => prev.map((r) => (r.id === updated.id ? updated : r)))
-      toast.success('Room reactivated')
+      toast.success('Комната восстановлена')
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to reactivate room')
+      toast.error(err instanceof Error ? err.message : 'Не удалось восстановить комнату')
     }
   }
 
@@ -83,19 +83,19 @@ export function RoomsListPage() {
     <div className="mx-auto max-w-5xl px-8 py-10">
       <header className="mb-8 flex items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Rooms</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">Комнаты</h1>
           <p className="text-sm text-muted-foreground">
-            Create conferences and permanent rooms, then share or join them.
+            Создавайте конференции и постоянные комнаты, затем делитесь ими или присоединяйтесь.
           </p>
         </div>
         <Button onClick={() => setCreateOpen(true)}>
           <Plus className="h-4 w-4" />
-          New room
+          Новая комната
         </Button>
       </header>
 
       {loading ? (
-        <PageSpinner label="Loading rooms…" />
+        <PageSpinner label="Загрузка комнат…" />
       ) : rooms.length === 0 ? (
         <EmptyState onCreate={() => setCreateOpen(true)} />
       ) : (
@@ -103,19 +103,19 @@ export function RoomsListPage() {
           <RoomGrid
             rooms={activeRooms}
             onOpen={(room) => navigate(`/rooms/${room.id}`)}
-            onJoin={joinAsHost}
-            onCopy={copyGuestLink}
+            onEnter={openRoom}
+            onCopy={copyLink}
             onArchive={archive}
             onReactivate={reactivate}
           />
           {archivedRooms.length > 0 ? (
             <section>
-              <h2 className="mb-3 text-sm font-medium text-muted-foreground">Archived</h2>
+              <h2 className="mb-3 text-sm font-medium text-muted-foreground">В архиве</h2>
               <RoomGrid
                 rooms={archivedRooms}
                 onOpen={(room) => navigate(`/rooms/${room.id}`)}
-                onJoin={joinAsHost}
-                onCopy={copyGuestLink}
+                onEnter={openRoom}
+                onCopy={copyLink}
                 onArchive={archive}
                 onReactivate={reactivate}
               />
@@ -136,13 +136,13 @@ export function RoomsListPage() {
 interface RoomGridProps {
   rooms: Room[]
   onOpen: (room: Room) => void
-  onJoin: (room: Room) => void
+  onEnter: (room: Room) => void
   onCopy: (room: Room) => void
   onArchive: (room: Room) => void
   onReactivate: (room: Room) => void
 }
 
-function RoomGrid({ rooms, onOpen, onJoin, onCopy, onArchive, onReactivate }: RoomGridProps) {
+function RoomGrid({ rooms, onOpen, onEnter, onCopy, onArchive, onReactivate }: RoomGridProps) {
   if (rooms.length === 0) return null
   return (
     <div className="grid gap-4 sm:grid-cols-2">
@@ -151,7 +151,7 @@ function RoomGrid({ rooms, onOpen, onJoin, onCopy, onArchive, onReactivate }: Ro
           key={room.id}
           room={room}
           onOpen={onOpen}
-          onJoin={onJoin}
+          onEnter={onEnter}
           onCopy={onCopy}
           onArchive={onArchive}
           onReactivate={onReactivate}
@@ -164,20 +164,19 @@ function RoomGrid({ rooms, onOpen, onJoin, onCopy, onArchive, onReactivate }: Ro
 function RoomCard({
   room,
   onOpen,
-  onJoin,
+  onEnter,
   onCopy,
   onArchive,
   onReactivate,
 }: {
   room: Room
   onOpen: (room: Room) => void
-  onJoin: (room: Room) => void
+  onEnter: (room: Room) => void
   onCopy: (room: Room) => void
   onArchive: (room: Room) => void
   onReactivate: (room: Room) => void
 }) {
   const archived = room.status === 'archived'
-  const TypeIcon = room.type === 'permanent' ? InfinityIcon : CalendarClock
 
   // Footer buttons live inside the clickable card, so they stop propagation
   // to avoid also navigating to the detail page.
@@ -197,19 +196,13 @@ function RoomCard({
       )}
     >
       <CardHeader>
-        <div className="flex items-start justify-between gap-3">
-          <CardTitle className="truncate">{room.name}</CardTitle>
-          <Badge variant={room.type === 'permanent' ? 'default' : 'secondary'}>
-            <TypeIcon className="h-3 w-3" />
-            {room.type}
-          </Badge>
-        </div>
+        <CardTitle className="truncate">{room.name}</CardTitle>
         <p className="line-clamp-2 min-h-[2.5rem] text-sm text-muted-foreground">
-          {room.description || 'No description.'}
+          {room.description || 'Без описания.'}
         </p>
       </CardHeader>
       <CardContent className="text-xs text-muted-foreground">
-        <p>Created {formatDateTime(room.createdAt)}</p>
+        <p>Создана {formatDateTime(room.createdAt)}</p>
         <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
           <span>
             <span className="font-mono text-foreground">/r/{room.slug}</span>
@@ -219,16 +212,16 @@ function RoomCard({
           </span>
           {room.password ? (
             <span className="inline-flex items-center gap-1">
-              <Lock className="h-3 w-3" /> password
+              <Lock className="h-3 w-3" /> пароль
             </span>
           ) : null}
-          {room.waitingRoom ? <span>waiting room</span> : null}
+          {room.waitingRoom ? <span>зал ожидания</span> : null}
         </p>
       </CardContent>
       <CardFooter className="flex-wrap">
-        <Button size="sm" onClick={action(() => onJoin(room))} disabled={archived}>
-          <LogIn className="h-3.5 w-3.5" />
-          Join as host
+        <Button size="sm" onClick={action(() => onEnter(room))} disabled={archived}>
+          <ExternalLink className="h-3.5 w-3.5" />
+          Открыть
         </Button>
         <Button
           size="sm"
@@ -237,7 +230,7 @@ function RoomCard({
           disabled={archived}
         >
           <Link2 className="h-3.5 w-3.5" />
-          Guest link
+          Скопировать ссылку
         </Button>
         {archived ? (
           <Button
@@ -245,7 +238,7 @@ function RoomCard({
             variant="ghost"
             className="ml-auto"
             onClick={action(() => onReactivate(room))}
-            title="Reactivate room"
+            title="Восстановить комнату"
           >
             <RotateCcw className="h-3.5 w-3.5" />
           </Button>
@@ -255,7 +248,7 @@ function RoomCard({
             variant="ghost"
             className="ml-auto text-destructive hover:text-destructive"
             onClick={action(() => onArchive(room))}
-            title="Archive room"
+            title="Архивировать комнату"
           >
             <Trash2 className="h-3.5 w-3.5" />
           </Button>
@@ -268,10 +261,10 @@ function RoomCard({
 function EmptyState({ onCreate }: { onCreate: () => void }) {
   return (
     <div className="flex flex-col items-center gap-4 rounded-xl border border-dashed border-border py-20 text-center">
-      <p className="text-muted-foreground">No rooms yet. Create your first one.</p>
+      <p className="text-muted-foreground">Пока нет комнат. Создайте первую.</p>
       <Button onClick={onCreate}>
         <Plus className="h-4 w-4" />
-        New room
+        Новая комната
       </Button>
     </div>
   )

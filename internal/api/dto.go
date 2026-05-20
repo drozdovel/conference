@@ -73,7 +73,6 @@ type createTokenRequest struct {
 type createRoomRequest struct {
 	Name            string     `json:"name"`
 	Description     string     `json:"description"`
-	Type            string     `json:"type"` // "conference" | "permanent"
 	ScheduledAt     *time.Time `json:"scheduledAt"`
 	MaxParticipants int        `json:"maxParticipants"`
 }
@@ -104,12 +103,13 @@ type publicRoomResponse struct {
 	Slug             string `json:"slug"`
 	Name             string `json:"name"`
 	Description      string `json:"description"`
-	Type             string `json:"type"`
 	RequiresPassword bool   `json:"requiresPassword"`
 	WaitingRoom      bool   `json:"waitingRoom"`
 }
 
 // joinResponse carries everything the browser needs to connect to LiveKit.
+// A host additionally receives RoomID and HostToken — a room-scoped credential
+// for the host-control API, since a password-host has no company session.
 type joinResponse struct {
 	Token       string `json:"token"`
 	WSURL       string `json:"wsUrl"`
@@ -117,7 +117,10 @@ type joinResponse struct {
 	RoomTitle   string `json:"roomTitle"`
 	Identity    string `json:"identity"`
 	DisplayName string `json:"displayName"`
+	ChatToken   string `json:"chatToken"`
 	IsHost      bool   `json:"isHost"`
+	RoomID      string `json:"roomId,omitempty"`
+	HostToken   string `json:"hostToken,omitempty"`
 }
 
 // joinResultResponse is the outcome of a public join attempt: a guest is
@@ -175,4 +178,14 @@ type chatMessageRequest struct {
 	Identity string `json:"identity"`
 	Name     string `json:"name"`
 	Body     string `json:"body"`
+}
+
+// --- sessions ---
+
+// updateSessionRequest applies a partial update to a meeting session's label —
+// its name and tags. A nil field is left unchanged; a non-nil empty Tags slice
+// clears the tags.
+type updateSessionRequest struct {
+	Name *string   `json:"name"`
+	Tags *[]string `json:"tags"`
 }

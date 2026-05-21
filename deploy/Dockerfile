@@ -29,7 +29,10 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /server ./cmd/server
 FROM alpine:3.21
 # ca-certificates: outbound TLS (S3 storage, transcription provider).
 # tzdata: correct timestamps.  wget: container HEALTHCHECK probe.
-RUN apk add --no-cache ca-certificates tzdata wget && \
+# ffmpeg: required by internal/transcription/audio.go to strip silence from
+# per-participant audio before transcription — without it Whisper opens its
+# decode window on silence and hallucinates text instead of the real speech.
+RUN apk add --no-cache ca-certificates tzdata wget ffmpeg && \
     adduser -D -u 10001 app
 
 WORKDIR /app

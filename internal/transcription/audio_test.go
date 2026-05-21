@@ -74,13 +74,13 @@ func TestPadAndMerge(t *testing.T) {
 			name:  "well-separated spans keep their gap",
 			spans: []span{{2, 3}, {5, 6}},
 			dur:   10,
-			want:  []span{{1.75, 3.25}, {4.75, 6.25}},
+			want:  []span{{1.7, 3.3}, {4.7, 6.3}},
 		},
 		{
 			name:  "spans that overlap once padded are merged",
 			spans: []span{{2, 3}, {3.2, 4}},
 			dur:   10,
-			want:  []span{{1.75, 4.25}},
+			want:  []span{{1.7, 4.3}},
 		},
 		{
 			name:  "padding is clamped to the recording bounds",
@@ -214,7 +214,7 @@ size=N/A time=00:00:38.74 bitrate=N/A speed= 637x elapsed=0:00:00.06`
 
 // TestStripPipelineOnRealReport runs the pure pipeline (parse -> complement ->
 // pad/merge) over a real silencedetect report and checks it compacts a 38.74 s
-// recording down to the ~20.1 s of speech that transcribed correctly.
+// recording down to the ~20.6 s of speech that transcribed correctly.
 func TestStripPipelineOnRealReport(t *testing.T) {
 	duration, err := parseDuration(realReport)
 	if err != nil {
@@ -246,8 +246,8 @@ func TestStripPipelineOnRealReport(t *testing.T) {
 		}
 		total += s.end - s.start
 	}
-	if total < 19.7 || total > 20.5 {
-		t.Errorf("compacted speech = %.2fs, want ~20.1s", total)
+	if total < 20.2 || total > 20.9 {
+		t.Errorf("compacted speech = %.2fs, want ~20.6s", total)
 	}
 }
 

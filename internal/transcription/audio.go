@@ -20,20 +20,24 @@ import (
 // stripSilence cuts the silence out first so Whisper only ever sees speech, and
 // records how to map the result back onto the original timeline.
 const (
-	// silenceNoiseFloor: audio quieter than this counts as silence.
-	silenceNoiseFloor = "-40dB"
+	// silenceNoiseFloor: audio quieter than this counts as silence. Set very
+	// low on purpose — even the faintest speech must survive, so only near-dead
+	// air (a muted mic, true digital silence) is ever cut. Quiet words, breaths
+	// and room tone all sit above this and are kept. The hallucination filter
+	// (filter.go) is the backstop for any silence that slips through.
+	silenceNoiseFloor = "-60dB"
 	// silenceMinDuration: a quiet stretch is only cut once it runs at least
-	// this long (seconds). Sub-second gaps are the natural pauses of speech;
-	// cutting those jams words together and Whisper transcribes the result
-	// worse, not better. Only multi-second dead air — where this participant
-	// is silent while someone else talks — should be removed.
-	silenceMinDuration = 1.2
+	// this long (seconds). With the noise floor this low only genuine dead air
+	// trips silencedetect — the natural pauses of speech keep room tone above
+	// the floor and are never seen as silence — so a 1s minimum is plenty.
+	silenceMinDuration = 1.0
 	// minSpeechDuration: a speech span shorter than this (seconds) is a click or
 	// a breath, not a word, and is dropped.
 	minSpeechDuration = 0.1
-	// speechPadding: kept on each side of every speech span so word onsets and
-	// tails are not clipped and Whisper still sees gaps between utterances.
-	speechPadding = 0.25
+	// speechPadding: kept on each side of every speech span so quiet word
+	// onsets and tails are not clipped and Whisper still sees gaps between
+	// utterances.
+	speechPadding = 0.3
 )
 
 // errNoSpeech reports that an audio file held no speech worth transcribing.

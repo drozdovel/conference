@@ -1,9 +1,10 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   LiveKitRoom,
   RoomAudioRenderer,
   useTracks,
 } from '@livekit/components-react'
+import type { TrackReferenceOrPlaceholder } from '@livekit/components-react'
 import { ScreenSharePresets, Track } from 'livekit-client'
 import { ChevronLeft, ChevronRight, Circle } from 'lucide-react'
 import type { JoinResponse } from '@/lib/types'
@@ -72,6 +73,7 @@ function Stage({ session }: { session: JoinResponse }) {
   const [hostPanelOpen, setHostPanelOpen] = useState(false)
   const [chatOpen, setChatOpen] = useState(false)
   const [tilePage, setTilePage] = useState(0)
+  const [focusedTrackKey, setFocusedTrackKey] = useState<string | null>(null)
   const recording = useRecordingState()
   // Mounted unconditionally so incoming chat is never missed while the panel
   // is closed — it only counts unread messages and toasts a preview instead.
@@ -87,10 +89,19 @@ function Stage({ session }: { session: JoinResponse }) {
     ],
     { onlySubscribed: false },
   )
+  const focusedTrack = focusedTrackKey
+    ? tracks.find((track) => trackKey(track) === focusedTrackKey)
+    : undefined
   const tilesPerPage = 16
   const totalPages = Math.max(1, Math.ceil(tracks.length / tilesPerPage))
   const page = Math.min(tilePage, totalPages - 1)
   const visibleTracks = tracks.slice(page * tilesPerPage, (page + 1) * tilesPerPage)
+
+  useEffect(() => {
+    if (focusedTrackKey && !focusedTrack) {
+      setFocusedTrackKey(null)
+    }
+  }, [focusedTrack, focusedTrackKey])
 
   return (
     <>
@@ -102,7 +113,7 @@ function Stage({ session }: { session: JoinResponse }) {
           </p>
         </div>
         <div className="flex items-center gap-2">
-          {totalPages > 1 ? (
+          {!focusedTrack && totalPages > 1 ? (
             <div className="flex items-center gap-1">
               <Button
                 variant="ghost"
@@ -138,14 +149,28 @@ function Stage({ session }: { session: JoinResponse }) {
       </header>
 
       <main className="flex min-h-0 flex-1">
-        <VideoGrid count={visibleTracks.length}>
-          {visibleTracks.map((track) => (
-            <VideoTile
-              key={`${track.participant.identity}:${track.source}:${track.publication?.trackSid ?? 'cam'}`}
-              trackRef={track}
-            />
-          ))}
-        </VideoGrid>
+        {focusedTrack && focusedTrackKey ? (
+          <FocusedVideoStage
+            tracks={tracks}
+            focusedTrack={focusedTrack}
+            focusedTrackKey={focusedTrackKey}
+            onFocusTrack={setFocusedTrackKey}
+            onClearFocus={() => setFocusedTrackKey(null)}
+          />
+        ) : (
+          <VideoGrid count={visibleTracks.length}>
+            {visibleTracks.map((track) => {
+              const key = trackKey(track)
+              return (
+                <VideoTile
+                  key={key}
+                  trackRef={track}
+                  onFocus={() => setFocusedTrackKey(key)}
+                />
+              )
+            })}
+          </VideoGrid>
+        )}
         {hostToken ? (
           <HostPanel
             hostToken={hostToken}
@@ -177,6 +202,46 @@ function Stage({ session }: { session: JoinResponse }) {
         onToggleHostPanel={() => setHostPanelOpen((v) => !v)}
       />
     </>
+  )
+}
+
+function trackKey(track: TrackReferenceOrPlaceholder): string {
+  return `${track.participant.identity}:${track.source}:${track.publication?.trackSid ?? 'cam'}`
+}
+
+function FocusedVideoStage({
+  tracks,
+  focusedTrack,
+  focusedTrackKey,
+  onFocusTrack,
+  onClearFocus,
+}: {
+  tracks: TrackReferenceOrPlaceholder[]
+  focusedTrack: TrackReferenceOrPlaceholder
+  focusedTrackKey: string
+  onFocusTrack: (key: string) => void
+  onClearFocus: () => void
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-3 p-4">
+      <div className="min-h-0 flex-1">
+        <VideoTile trackRef={focusedTrack} focused onClearFocus={onClearFocus} />
+      </div>
+      <div className="grid h-24 shrink-0 auto-cols-[minmax(7rem,10rem)] grid-flow-col gap-2 overflow-x-auto pb-1">
+        {tracks.map((track) => {
+          const key = trackKey(track)
+          return (
+            <VideoTile
+              key={key}
+              trackRef={track}
+              compact
+              focused={key === focusedTrackKey}
+              onFocus={() => onFocusTrack(key)}
+            />
+          )
+        })}
+      </div>
+    </div>
   )
 }
 

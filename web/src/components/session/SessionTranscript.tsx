@@ -62,18 +62,21 @@ export function SessionTranscript({ transcript, transcribing, onTranscribe }: Pr
           {processing ? 'Идёт расшифровка…' : 'В этой встрече не обнаружено речи.'}
         </p>
       ) : (
-        <ul className="flex flex-col gap-3">
+        <ul className="flex flex-col">
           {transcript.segments.map((seg) => (
-            <li key={seg.id} className="flex gap-3 text-sm">
+            <li
+              key={seg.id}
+              className="flex gap-3 border-b border-border/60 py-2.5 text-sm last:border-0"
+            >
               <span className="shrink-0 pt-0.5 font-mono text-xs tabular-nums text-muted-foreground">
                 {formatClock(seg.startMs)}
               </span>
-              <div className="min-w-0">
-                <span className="text-xs font-medium text-foreground">
-                  {seg.name || seg.identity || 'Неизвестно'}
-                </span>
-                <p className="break-words text-foreground">{seg.text}</p>
-              </div>
+              <p className="min-w-0 break-words leading-relaxed text-foreground">
+                <span className="font-medium">
+                  {seg.name || seg.identity || 'Неизвестно'}:
+                </span>{' '}
+                {seg.text}
+              </p>
             </li>
           ))}
         </ul>

@@ -1,0 +1,69 @@
+# CapRover One-Click App — LiveKit signaling proxy.
+#
+# A tiny Caddy reverse proxy: CapRover terminates HTTPS for the SFU's
+# signaling endpoint so browsers reach it over WSS. Caddy's reverse_proxy
+# upgrades WebSockets automatically — no Caddyfile, no image build.
+#
+# How to use:
+#   CapRover dashboard -> Apps -> One-Click Apps/Databases -> scroll to the
+#   bottom -> paste this whole file into the "TEMPLATE" box -> Next.
+#   Name the app `livekit`. The default variable values are already correct.
+captainVersion: 4
+services:
+    $$cap_appname:
+        image: caddy:$$cap_caddy_version
+        restart: always
+        # Caddy adhoc reverse proxy: listen plain HTTP on :80 (CapRover does
+        # TLS), forward to the SFU. WebSocket upgrades are handled natively.
+        command:
+            - caddy
+            - reverse-proxy
+            - --from
+            - ":80"
+            - --to
+            - $$cap_livekit_upstream
+        caproverExtra:
+            containerHttpPort: '80'
+caproverOneClickApp:
+    variables:
+        - id: $$cap_caddy_version
+          label: Caddy image tag
+          defaultValue: '2-alpine'
+          description: 'Caddy version — https://hub.docker.com/_/caddy/tags'
+          validRegex: /^([^\s^\/])+$/
+        - id: $$cap_livekit_upstream
+          label: LiveKit SFU upstream (host:port)
+          defaultValue: livekit-server:7880
+          description: Internal address of the LiveKit signaling endpoint on captain-overlay-network. The conference-livekit docker-compose stack registers the SFU as livekit-server:7880 — keep the default unless you renamed it.
+          validRegex: /^.+:\d+$/
+    instructions:
+        start: |-
+            Deploys a Caddy reverse proxy so CapRover can terminate HTTPS for
+            the self-hosted LiveKit SFU's signaling endpoint (browsers need
+            WSS). WebSocket upgrades are forwarded automatically.
+
+            Prerequisite: the LiveKit media stack (the conference-livekit
+            docker-compose project) must be running on this host — it
+            registers the SFU as livekit-server:7880 on the overlay network.
+
+            Name this app `livekit`. Install takes under a minute; then finish
+            the HTTPS + WebSocket setup described at the end.
+        end: |-
+            The LiveKit signaling proxy is deployed.
+
+            Finish the setup — signaling stays unreachable until you do:
+
+            1. HTTP Settings of "$$cap_appname":
+               - Add custom domain:  livekit.ailab.im
+               - Enable HTTPS  ->  Force HTTPS
+               - Turn ON "Websocket Support"   (required for LiveKit signaling)
+
+            2. The conference app already expects:
+               LIVEKIT_WS_URL = wss://livekit.ailab.im
+
+            The proxy forwards to $$cap_livekit_upstream. If the LiveKit stack
+            is not running yet, start it from deploy/livekit/docker-compose.yml.
+    displayName: LiveKit Signaling Proxy
+    isOfficial: false
+    description: TLS/WSS reverse proxy fronting the self-hosted LiveKit SFU signaling endpoint.
+    documentation: Caddy adhoc reverse-proxy. See deploy/README.md in the conference repo.

@@ -15,6 +15,11 @@ import (
 	"github.com/livekit/protocol/livekit"
 )
 
+// compositeEgressDelay is how long the composite-video egress waits after a
+// recording starts, so the lightweight per-participant audio egresses claim
+// the egress worker first. See scheduleCompositeEgress.
+const compositeEgressDelay = 10 * time.Second
+
 // Service orchestrates recording: it starts the composite-video and
 // per-participant-audio egresses, tracks their files and reacts to LiveKit
 // webhooks.
@@ -77,25 +82,50 @@ func (s *Service) Start(ctx context.Context, roomID, roomSessionID uuid.UUID, li
 		}
 	}
 
-	// Composite video last — the per-participant audio above is already
-	// recording, so the composite's slower egress startup no longer delays
-	// speech capture.
-	compositeKey := prefix + "/composite.mp4"
-	egressID, err := s.lk.StartCompositeEgress(ctx, livekitRoom, compositeKey, s.s3)
-	if err != nil {
-		_ = s.repo.CompleteSession(ctx, session.ID, SessionFailed, err.Error())
-		return Session{}, fmt.Errorf("start composite recording: %w", err)
-	}
-	if _, err := s.repo.InsertFile(ctx, File{
-		SessionID: session.ID,
-		EgressID:  egressID,
-		Kind:      KindCompositeVideo,
-		S3Key:     compositeKey,
-	}); err != nil {
-		s.log.Error("insert composite file", "err", err, "session", session.ID)
-	}
+	// Composite video egress is deferred. Its browser-based startup pins the
+	// egress worker for ~15s, and a per-participant audio TrackEgress requested
+	// in that window stalls behind it — silently dropping the opening speech of
+	// whoever is already talking. Deferring it lets the lightweight audio
+	// egresses (started above and by OnAudioTrackPublished) come up first; the
+	// composite then misses only its first few seconds of video.
+	s.scheduleCompositeEgress(prefix, livekitRoom, session.ID)
 
 	return s.sessionWithFiles(ctx, session.ID)
+}
+
+// scheduleCompositeEgress starts the room's composite-video egress after
+// compositeEgressDelay — see Start for why it must not race the audio
+// egresses. It runs in the background and is best-effort: a composite failure
+// is logged, never fatal, since the per-participant audio (and the transcript
+// it feeds) is the part that matters.
+func (s *Service) scheduleCompositeEgress(prefix, livekitRoom string, sessionID uuid.UUID) {
+	go func() {
+		time.Sleep(compositeEgressDelay)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+
+		// Skip if the recording was already stopped — e.g. a meeting shorter
+		// than the delay.
+		session, err := s.repo.SessionByID(ctx, sessionID)
+		if err != nil || session.Status != SessionActive {
+			return
+		}
+
+		compositeKey := prefix + "/composite.mp4"
+		egressID, err := s.lk.StartCompositeEgress(ctx, livekitRoom, compositeKey, s.s3)
+		if err != nil {
+			s.log.Error("start composite egress", "err", err, "session", sessionID)
+			return
+		}
+		if _, err := s.repo.InsertFile(ctx, File{
+			SessionID: sessionID,
+			EgressID:  egressID,
+			Kind:      KindCompositeVideo,
+			S3Key:     compositeKey,
+		}); err != nil {
+			s.log.Error("insert composite file", "err", err, "session", sessionID)
+		}
+	}()
 }
 
 // Stop ends the active recording for a room, stopping every running egress.

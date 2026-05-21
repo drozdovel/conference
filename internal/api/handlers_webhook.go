@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/botassist/conference/internal/recording"
 	"github.com/botassist/conference/internal/session"
@@ -43,7 +44,7 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 
 // onTrackPublished starts a per-participant audio egress when a new audio track
 // appears in a room that is currently being recorded.
-func (s *Server) onTrackPublished(ctx context.Context, event *livekit.WebhookEvent) {
+func (s *Server) onTrackPublished(_ context.Context, event *livekit.WebhookEvent) {
 	track := event.GetTrack()
 	participant := event.GetParticipant()
 	room := event.GetRoom()
@@ -53,8 +54,19 @@ func (s *Server) onTrackPublished(ctx context.Context, event *livekit.WebhookEve
 	if track.GetType() != livekit.TrackType_AUDIO {
 		return
 	}
-	s.recording.OnAudioTrackPublished(ctx, room.GetName(),
-		participant.GetIdentity(), participant.GetName(), track.GetSid())
+	// Off the webhook goroutine: starting a TrackEgress is a LiveKit API call
+	// that can block while the egress worker is busy, and a slow webhook
+	// response stalls LiveKit's sequential delivery of every later event —
+	// which is how a participant's own audio egress ends up requested late.
+	roomName := room.GetName()
+	identity := participant.GetIdentity()
+	name := participant.GetName()
+	trackSID := track.GetSid()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		s.recording.OnAudioTrackPublished(ctx, roomName, identity, name, trackSID)
+	}()
 }
 
 // onParticipantJoined opens (or reuses) the meeting session for a room as soon

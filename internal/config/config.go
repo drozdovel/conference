@@ -68,6 +68,10 @@ type TranscriptionConfig struct {
 	// Language is an optional ISO-639-1 hint (e.g. "ru") passed to the
 	// provider. Empty leaves the provider to auto-detect the spoken language.
 	Language string
+	// KeepAudio retains the per-participant audio files after transcription
+	// instead of purging them. Useful while debugging the transcription
+	// pipeline; set false to reclaim the storage once it is trusted.
+	KeepAudio bool
 }
 
 // Load reads .env (if present) and resolves configuration, failing fast on
@@ -111,10 +115,11 @@ func Load() (Config, error) {
 		// single block of aggregator credentials be shared with the voice
 		// project; nothing here is tied to a specific vendor.
 		Transcription: TranscriptionConfig{
-			BaseURL:  envAny("", "TRANSCRIPTION_BASE_URL", "COMMON_BASE_URL"),
-			APIKey:   envAny("", "TRANSCRIPTION_API_KEY", "COMMON_API_KEY"),
-			Model:    env("TRANSCRIPTION_MODEL", "openai/whisper-1"),
-			Language: env("TRANSCRIPTION_LANGUAGE", ""),
+			BaseURL:   envAny("", "TRANSCRIPTION_BASE_URL", "COMMON_BASE_URL"),
+			APIKey:    envAny("", "TRANSCRIPTION_API_KEY", "COMMON_API_KEY"),
+			Model:     env("TRANSCRIPTION_MODEL", "openai/whisper-1"),
+			Language:  env("TRANSCRIPTION_LANGUAGE", ""),
+			KeepAudio: envBool("TRANSCRIPTION_KEEP_AUDIO", true),
 		},
 	}
 

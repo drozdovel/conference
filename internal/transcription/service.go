@@ -45,19 +45,22 @@ type Service struct {
 	participants Participants
 	s3           *storage.S3
 	client       *Client
+	keepAudio    bool
 	log          *slog.Logger
 }
 
 // NewService builds a transcription Service. It is inert (Enabled reports
 // false) unless both a storage backend and a transcription provider are
-// configured.
-func NewService(repo *Repository, recordings *recording.Repository, participants Participants, s3 *storage.S3, client *Client, log *slog.Logger) *Service {
+// configured. keepAudio retains the per-participant audio after transcription
+// instead of purging it.
+func NewService(repo *Repository, recordings *recording.Repository, participants Participants, s3 *storage.S3, client *Client, keepAudio bool, log *slog.Logger) *Service {
 	return &Service{
 		repo:         repo,
 		recordings:   recordings,
 		participants: participants,
 		s3:           s3,
 		client:       client,
+		keepAudio:    keepAudio,
 		log:          log,
 	}
 }
@@ -181,10 +184,15 @@ func (s *Service) run(ctx context.Context, transcript Transcript) error {
 	s.log.Info("transcription complete", "roomSession", transcript.RoomSessionID,
 		"files", len(files), "segments", len(segments))
 
-	// Per-participant audio exists only as transcription input. Now that the
-	// transcript is stored, drop it so storage does not grow without bound;
-	// the composite video recording is kept.
-	s.purgeParticipantAudio(ctx, transcribed)
+	// Per-participant audio exists only as transcription input, so it is
+	// normally purged here to keep storage bounded — the composite video is
+	// always kept. keepAudio retains it instead, for debugging the pipeline.
+	if !s.keepAudio {
+		s.purgeParticipantAudio(ctx, transcribed)
+	} else {
+		s.log.Info("per-participant audio retained (keepAudio)",
+			"roomSession", transcript.RoomSessionID, "files", len(transcribed))
+	}
 	return nil
 }
 

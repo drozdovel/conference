@@ -87,7 +87,7 @@ func run(migrateOnly bool, log *slog.Logger) error {
 	}
 	transcriptionSvc := transcription.NewService(
 		transcription.NewRepository(pool), recording.NewRepository(pool),
-		sessionSvc, s3, transcriptionClient, log)
+		sessionSvc, s3, transcriptionClient, cfg.Transcription.KeepAudio, log)
 
 	server := api.NewServer(
 		cfg, companiesSvc, usersSvc, roomsSvc, recordingSvc, sessionSvc,

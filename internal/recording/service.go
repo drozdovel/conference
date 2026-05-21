@@ -57,6 +57,29 @@ func (s *Service) Start(ctx context.Context, roomID, roomSessionID uuid.UUID, li
 
 	prefix := s.objectPrefix(livekitRoom, session.ID.String())
 
+	// Per-participant audio FIRST. These TrackEgresses feed transcription and
+	// must start capturing the instant recording begins — so they go before
+	// the composite egress below, whose browser-backed startup can take many
+	// seconds. Gating them behind it loses the opening speech of whoever is
+	// already in the room. Best-effort: a failure here must not abort the
+	// session; tracks published later are picked up by OnAudioTrackPublished.
+	participants, err := s.lk.ListParticipants(ctx, livekitRoom)
+	if err != nil {
+		s.log.Warn("list participants for audio egress", "err", err, "room", livekitRoom)
+	}
+	for _, p := range participants {
+		for _, track := range p.GetTracks() {
+			if track.GetType() != livekit.TrackType_AUDIO {
+				continue
+			}
+			s.startAudioEgress(ctx, session.ID, prefix, livekitRoom,
+				p.GetIdentity(), p.GetName(), track.GetSid())
+		}
+	}
+
+	// Composite video last — the per-participant audio above is already
+	// recording, so the composite's slower egress startup no longer delays
+	// speech capture.
 	compositeKey := prefix + "/composite.mp4"
 	egressID, err := s.lk.StartCompositeEgress(ctx, livekitRoom, compositeKey, s.s3)
 	if err != nil {
@@ -70,22 +93,6 @@ func (s *Service) Start(ctx context.Context, roomID, roomSessionID uuid.UUID, li
 		S3Key:     compositeKey,
 	}); err != nil {
 		s.log.Error("insert composite file", "err", err, "session", session.ID)
-	}
-
-	// Per-participant audio: best-effort — a failure here must not abort the
-	// session, the composite recording is already running.
-	participants, err := s.lk.ListParticipants(ctx, livekitRoom)
-	if err != nil {
-		s.log.Warn("list participants for audio egress", "err", err, "room", livekitRoom)
-	}
-	for _, p := range participants {
-		for _, track := range p.GetTracks() {
-			if track.GetType() != livekit.TrackType_AUDIO {
-				continue
-			}
-			s.startAudioEgress(ctx, session.ID, prefix, livekitRoom,
-				p.GetIdentity(), p.GetName(), track.GetSid())
-		}
 	}
 
 	return s.sessionWithFiles(ctx, session.ID)
@@ -325,7 +332,11 @@ func (s *Service) objectPrefix(room, sessionID string) string {
 }
 
 func (s *Service) startAudioEgress(ctx context.Context, sessionID uuid.UUID, prefix, livekitRoom, identity, name, trackSID string) {
-	key := fmt.Sprintf("%s/audio-%s.ogg", prefix, sanitizeSegment(identity))
+	// The track SID is part of the key so a participant who republishes audio
+	// (a reconnect, a mic toggle) gets a distinct file instead of overwriting
+	// the earlier one — which would silently drop their opening speech.
+	key := fmt.Sprintf("%s/audio-%s-%s.ogg", prefix,
+		sanitizeSegment(identity), sanitizeSegment(trackSID))
 	egressID, err := s.lk.StartAudioTrackEgress(ctx, livekitRoom, trackSID, key, s.s3)
 	if err != nil {
 		s.log.Error("start audio egress", "err", err, "track", trackSID, "identity", identity)

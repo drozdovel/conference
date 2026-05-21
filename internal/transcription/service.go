@@ -422,55 +422,81 @@ func trackWords(result Result, regions []speechRegion, t track) []timedWord {
 	return out
 }
 
-// mergeWords interleaves every track's words on the meeting timeline and groups
-// consecutive words of one speaker into segments. A speaker change or a pause
-// longer than segmentGapMS breaks a segment — so an interruption on another
-// track lands exactly where it happened, not after the speaker's whole turn.
+// mergeWords builds the merged transcript. It groups each speaker's words into
+// segments first — so a brief interjection from another track never splits a
+// speaker's own phrase mid-sentence — then interleaves those segments on the
+// shared timeline by start time. Within one speaker, a pause longer than
+// segmentGapMS still starts a new segment.
 func mergeWords(words []timedWord) []Segment {
-	sort.SliceStable(words, func(i, j int) bool {
-		if words[i].startMS != words[j].startMS {
-			return words[i].startMS < words[j].startMS
-		}
-		return words[i].endMS < words[j].endMS
-	})
-
-	var groups [][]timedWord
+	bySpeaker := make(map[string][]timedWord)
+	var order []string
 	for _, w := range words {
-		if n := len(groups); n > 0 {
-			g := groups[n-1]
-			prev := g[len(g)-1]
-			if prev.identity == w.identity && w.startMS-prev.endMS <= segmentGapMS {
-				groups[n-1] = append(g, w)
-				continue
-			}
+		if _, seen := bySpeaker[w.identity]; !seen {
+			order = append(order, w.identity)
 		}
-		groups = append(groups, []timedWord{w})
+		bySpeaker[w.identity] = append(bySpeaker[w.identity], w)
 	}
 
-	segments := make([]Segment, 0, len(groups))
-	for _, g := range groups {
-		texts := make([]string, 0, len(g))
-		end := g[0].endMS
-		for _, w := range g {
-			if t := strings.TrimSpace(w.text); t != "" {
-				texts = append(texts, t)
+	var segments []Segment
+	for _, identity := range order {
+		speakerWords := bySpeaker[identity]
+		sort.SliceStable(speakerWords, func(i, j int) bool {
+			if speakerWords[i].startMS != speakerWords[j].startMS {
+				return speakerWords[i].startMS < speakerWords[j].startMS
 			}
-			if w.endMS > end {
-				end = w.endMS
-			}
-		}
-		if len(texts) == 0 {
-			continue
-		}
-		segments = append(segments, Segment{
-			ParticipantIdentity: g[0].identity,
-			ParticipantName:     g[0].name,
-			StartMS:             g[0].startMS,
-			EndMS:               end,
-			Text:                strings.Join(texts, " "),
+			return speakerWords[i].endMS < speakerWords[j].endMS
 		})
+
+		var group []timedWord
+		for _, w := range speakerWords {
+			if len(group) > 0 && w.startMS-group[len(group)-1].endMS > segmentGapMS {
+				if seg, ok := segmentOf(group); ok {
+					segments = append(segments, seg)
+				}
+				group = nil
+			}
+			group = append(group, w)
+		}
+		if seg, ok := segmentOf(group); ok {
+			segments = append(segments, seg)
+		}
 	}
+
+	sort.SliceStable(segments, func(i, j int) bool {
+		if segments[i].StartMS != segments[j].StartMS {
+			return segments[i].StartMS < segments[j].StartMS
+		}
+		return segments[i].EndMS < segments[j].EndMS
+	})
 	return segments
+}
+
+// segmentOf joins one speaker's run of words into a transcript segment. It
+// returns ok=false when the run holds no usable text.
+func segmentOf(group []timedWord) (Segment, bool) {
+	if len(group) == 0 {
+		return Segment{}, false
+	}
+	texts := make([]string, 0, len(group))
+	end := group[0].endMS
+	for _, w := range group {
+		if t := strings.TrimSpace(w.text); t != "" {
+			texts = append(texts, t)
+		}
+		if w.endMS > end {
+			end = w.endMS
+		}
+	}
+	if len(texts) == 0 {
+		return Segment{}, false
+	}
+	return Segment{
+		ParticipantIdentity: group[0].identity,
+		ParticipantName:     group[0].name,
+		StartMS:             group[0].startMS,
+		EndMS:               end,
+		Text:                strings.Join(texts, " "),
+	}, true
 }
 
 func clampMS(seconds float64) int64 {

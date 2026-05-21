@@ -1,4 +1,5 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
+import { useLocalParticipant } from '@livekit/components-react'
 
 // CHUNK_MS is how often MediaRecorder emits a chunk. Smaller chunks bound how
 // much trailing audio is lost if a tab is closed before the last upload.
@@ -23,15 +24,25 @@ function pickMimeType(): string {
  * concatenates a participant's chunks per meeting — so audio capture never
  * touches the LiveKit egress worker (it never competes with the composite
  * video), and a participant's speech is captured from the moment they join.
+ *
+ * The recording mirrors the LiveKit mute state: while the mic is muted the
+ * recording track is disabled, so it captures silence and what is said while
+ * muted is not transcribed. Recording silence (rather than pausing) keeps the
+ * track's clock aligned with wall time, so the transcript timeline stays exact.
  */
 export function useAudioRecorder(slug: string, chatToken: string | undefined) {
+  const { isMicrophoneEnabled } = useLocalParticipant()
+  const streamRef = useRef<MediaStream | null>(null)
+  // Latest mute state, readable from the async start() below without re-running.
+  const micEnabledRef = useRef(isMicrophoneEnabled)
+  micEnabledRef.current = isMicrophoneEnabled
+
   useEffect(() => {
     if (!chatToken || typeof MediaRecorder === 'undefined') {
       return
     }
 
     let recorder: MediaRecorder | null = null
-    let stream: MediaStream | null = null
     let seq = 0
     let stopped = false
 
@@ -55,6 +66,7 @@ export function useAudioRecorder(slug: string, chatToken: string | undefined) {
     }
 
     async function start() {
+      let stream: MediaStream
       try {
         stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       } catch (err) {
@@ -65,6 +77,13 @@ export function useAudioRecorder(slug: string, chatToken: string | undefined) {
         stream.getTracks().forEach((track) => track.stop())
         return
       }
+      streamRef.current = stream
+      // Apply the current mute state immediately — the participant may have
+      // joined muted, or toggled mute while getUserMedia was resolving.
+      stream.getAudioTracks().forEach((track) => {
+        track.enabled = micEnabledRef.current
+      })
+
       const mimeType = pickMimeType()
       recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
       recorder.ondataavailable = (event) => {
@@ -83,7 +102,15 @@ export function useAudioRecorder(slug: string, chatToken: string | undefined) {
       if (recorder && recorder.state !== 'inactive') {
         recorder.stop()
       }
-      stream?.getTracks().forEach((track) => track.stop())
+      streamRef.current?.getTracks().forEach((track) => track.stop())
+      streamRef.current = null
     }
   }, [slug, chatToken])
+
+  // Mirror LiveKit mute onto the recording track as it changes.
+  useEffect(() => {
+    streamRef.current?.getAudioTracks().forEach((track) => {
+      track.enabled = isMicrophoneEnabled
+    })
+  }, [isMicrophoneEnabled])
 }

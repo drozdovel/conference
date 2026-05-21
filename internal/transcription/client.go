@@ -55,22 +55,10 @@ type Utterance struct {
 	Text  string
 }
 
-// Word is one timestamped word (seconds). Word-level timestamps let segments
-// from different speakers be interleaved precisely on the meeting timeline —
-// an interruption lands exactly where it happened, not after the other
-// speaker's whole turn.
-type Word struct {
-	Start float64
-	End   float64
-	Text  string
-}
-
-// Result is a provider transcription response. Words is preferred when the
-// provider returns word-level timestamps; Utterances is the segment-level
-// fallback for providers that do not.
+// Result is a provider transcription response: a list of timestamped speech
+// spans (Whisper's natural phrase segmentation) for one audio file.
 type Result struct {
 	Language   string
-	Words      []Word
 	Utterances []Utterance
 	// Dropped counts segments removed as likely hallucinations (see filter.go).
 	Dropped int
@@ -118,11 +106,7 @@ func buildForm(model, language, filename string, audio []byte) (io.Reader, strin
 	fields := [][2]string{
 		{"model", model},
 		{"response_format", "verbose_json"},
-		// Word timestamps drive speaker-interleaving on the merged timeline;
-		// segment timestamps are kept for the hallucination filter and as a
-		// fallback for providers that do not return words.
 		{"timestamp_granularities[]", "segment"},
-		{"timestamp_granularities[]", "word"},
 		// temperature 0 is greedy decoding: it makes the result deterministic
 		// and disables Whisper's temperature-fallback ladder, whose random
 		// re-rolls otherwise drop clauses from clean, silence-stripped audio.
@@ -155,14 +139,6 @@ type apiResponse struct {
 	Language string       `json:"language"`
 	Text     string       `json:"text"`
 	Segments []apiSegment `json:"segments"`
-	Words    []apiWord    `json:"words"`
-}
-
-// apiWord is one word-level timestamp from a verbose_json response.
-type apiWord struct {
-	Word  string  `json:"word"`
-	Start float64 `json:"start"`
-	End   float64 `json:"end"`
 }
 
 // apiSegment is one timestamped span of a verbose_json response. The three
@@ -183,31 +159,18 @@ func parseResult(raw []byte) (Result, error) {
 		return Result{}, fmt.Errorf("decode transcription response: %w", err)
 	}
 
-	kept, dropped := filterHallucinations(r.Segments)
-	out := Result{Language: r.Language, Dropped: dropped}
-
-	// Prefer word-level timestamps: they let the merge interleave speakers
-	// precisely. Words inside a segment dropped as a hallucination are dropped
-	// with it, so the silence/noise filtering still applies.
-	if len(r.Words) > 0 {
-		bad := hallucinatedRanges(r.Segments)
-		for _, w := range r.Words {
-			text := strings.TrimSpace(w.Word)
-			if text == "" || inAnyRange(bad, (w.Start+w.End)/2) {
-				continue
-			}
-			out.Words = append(out.Words, Word{Start: w.Start, End: w.End, Text: text})
-		}
-		return out, nil
-	}
-
-	// Segment-level fallback for providers without word timestamps.
+	// A provider that returns only the full text (e.g. gpt-4o-transcribe)
+	// gives nothing to segment or filter on — keep it as one utterance.
 	if len(r.Segments) == 0 {
+		out := Result{Language: r.Language}
 		if text := strings.TrimSpace(r.Text); text != "" {
 			out.Utterances = append(out.Utterances, Utterance{Text: text})
 		}
 		return out, nil
 	}
+
+	kept, dropped := filterHallucinations(r.Segments)
+	out := Result{Language: r.Language, Dropped: dropped}
 	for _, seg := range kept {
 		text := strings.TrimSpace(seg.Text)
 		if text == "" {

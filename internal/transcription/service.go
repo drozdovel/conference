@@ -28,10 +28,6 @@ const (
 	// waits until the chunk count stops growing, or this budget runs out.
 	chunkSettleTimeout  = 2 * time.Minute
 	chunkSettleInterval = 5 * time.Second
-
-	// segmentGapMS: a pause longer than this between two words of the same
-	// speaker starts a new transcript segment.
-	segmentGapMS = 1200
 )
 
 // Service orchestrates post-meeting transcription. Each participant's browser
@@ -173,13 +169,12 @@ func (s *Service) run(ctx context.Context, transcript Transcript) error {
 		return nil
 	}
 
-	words, transcribed, err := s.transcribeTracks(ctx, tracks)
+	segments, transcribed, err := s.transcribeTracks(ctx, tracks)
 	if err != nil {
 		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, truncate(err.Error(), 500))
 		return err
 	}
 
-	segments := mergeWords(words)
 	if err := s.repo.ReplaceSegments(ctx, transcript.ID, segments); err != nil {
 		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, "could not store transcript")
 		return fmt.Errorf("store segments: %w", err)
@@ -282,10 +277,13 @@ func trackName(p session.Participant) string {
 	return p.Identity
 }
 
-func (s *Service) transcribeTracks(ctx context.Context, tracks []track) ([]timedWord, []track, error) {
+// transcribeTracks transcribes every track in parallel and returns the merged
+// transcript: each track contributes Whisper's natural phrase segments, all
+// interleaved across speakers on the shared timeline by start time.
+func (s *Service) transcribeTracks(ctx context.Context, tracks []track) ([]Segment, []track, error) {
 	var (
 		mu       sync.Mutex
-		words    []timedWord
+		segments []Segment
 		ok       []track
 		firstErr error
 		wg       sync.WaitGroup
@@ -294,7 +292,7 @@ func (s *Service) transcribeTracks(ctx context.Context, tracks []track) ([]timed
 		wg.Add(1)
 		go func(t track) {
 			defer wg.Done()
-			tw, err := s.transcribeTrack(ctx, t)
+			segs, err := s.transcribeTrack(ctx, t)
 
 			mu.Lock()
 			defer mu.Unlock()
@@ -305,7 +303,7 @@ func (s *Service) transcribeTracks(ctx context.Context, tracks []track) ([]timed
 				}
 				return
 			}
-			words = append(words, tw...)
+			segments = append(segments, segs...)
 			ok = append(ok, t)
 		}(t)
 	}
@@ -316,10 +314,16 @@ func (s *Service) transcribeTracks(ctx context.Context, tracks []track) ([]timed
 	if len(ok) == 0 && firstErr != nil {
 		return nil, nil, firstErr
 	}
-	return words, ok, nil
+	sort.SliceStable(segments, func(i, j int) bool {
+		if segments[i].StartMS != segments[j].StartMS {
+			return segments[i].StartMS < segments[j].StartMS
+		}
+		return segments[i].EndMS < segments[j].EndMS
+	})
+	return segments, ok, nil
 }
 
-func (s *Service) transcribeTrack(ctx context.Context, t track) ([]timedWord, error) {
+func (s *Service) transcribeTrack(ctx context.Context, t track) ([]Segment, error) {
 	audio, err := s.downloadChunks(ctx, t.chunkKeys)
 	if err != nil {
 		return nil, err
@@ -349,7 +353,7 @@ func (s *Service) transcribeTrack(ctx context.Context, t track) ([]timedWord, er
 		s.log.Info("dropped hallucinated transcription segments",
 			"dropped", result.Dropped, "identity", t.identity)
 	}
-	return trackWords(result, regions, t), nil
+	return trackSegments(result, regions, t), nil
 }
 
 // downloadChunks fetches a track's chunks and concatenates them. The chunks of
@@ -379,124 +383,33 @@ func (s *Service) purgeChunks(ctx context.Context, roomSessionID uuid.UUID, trac
 	}
 }
 
-// timedWord is one word placed on the shared meeting timeline.
-type timedWord struct {
-	identity string
-	name     string
-	startMS  int64
-	endMS    int64
-	text     string
-}
-
-// trackWords places a provider result onto the meeting timeline: each word's
-// timestamps are mapped from the silence-stripped clock back onto the original
-// recording, then shifted by the track's offset so every speaker shares one
-// clock. Falls back to utterance-level spans when the provider returns no words.
-func trackWords(result Result, regions []speechRegion, t track) []timedWord {
-	place := func(start, end float64, text string) timedWord {
-		s := remapTime(regions, start)
-		e := remapTime(regions, end)
-		if e < s {
-			e = s
-		}
-		return timedWord{
-			identity: t.identity,
-			name:     t.name,
-			startMS:  t.offsetMS + clampMS(s),
-			endMS:    t.offsetMS + clampMS(e),
-			text:     text,
-		}
-	}
-
-	if len(result.Words) > 0 {
-		out := make([]timedWord, 0, len(result.Words))
-		for _, w := range result.Words {
-			out = append(out, place(w.Start, w.End, w.Text))
-		}
-		return out
-	}
-	out := make([]timedWord, 0, len(result.Utterances))
+// trackSegments places a provider result onto the meeting timeline: each
+// phrase's timestamps are mapped from the silence-stripped clock back onto the
+// original recording, then shifted by the track's offset so every speaker
+// shares one clock. Whisper's own phrase segmentation is the unit — readable
+// lines, not one blob per turn — and the segments interleave with other
+// tracks' segments by start time once transcribeTracks sorts them.
+func trackSegments(result Result, regions []speechRegion, t track) []Segment {
+	out := make([]Segment, 0, len(result.Utterances))
 	for _, u := range result.Utterances {
-		out = append(out, place(u.Start, u.End, u.Text))
+		text := strings.TrimSpace(u.Text)
+		if text == "" {
+			continue
+		}
+		start := remapTime(regions, u.Start)
+		end := remapTime(regions, u.End)
+		if end < start {
+			end = start
+		}
+		out = append(out, Segment{
+			ParticipantIdentity: t.identity,
+			ParticipantName:     t.name,
+			StartMS:             t.offsetMS + clampMS(start),
+			EndMS:               t.offsetMS + clampMS(end),
+			Text:                text,
+		})
 	}
 	return out
-}
-
-// mergeWords builds the merged transcript. It groups each speaker's words into
-// segments first — so a brief interjection from another track never splits a
-// speaker's own phrase mid-sentence — then interleaves those segments on the
-// shared timeline by start time. Within one speaker, a pause longer than
-// segmentGapMS still starts a new segment.
-func mergeWords(words []timedWord) []Segment {
-	bySpeaker := make(map[string][]timedWord)
-	var order []string
-	for _, w := range words {
-		if _, seen := bySpeaker[w.identity]; !seen {
-			order = append(order, w.identity)
-		}
-		bySpeaker[w.identity] = append(bySpeaker[w.identity], w)
-	}
-
-	var segments []Segment
-	for _, identity := range order {
-		speakerWords := bySpeaker[identity]
-		sort.SliceStable(speakerWords, func(i, j int) bool {
-			if speakerWords[i].startMS != speakerWords[j].startMS {
-				return speakerWords[i].startMS < speakerWords[j].startMS
-			}
-			return speakerWords[i].endMS < speakerWords[j].endMS
-		})
-
-		var group []timedWord
-		for _, w := range speakerWords {
-			if len(group) > 0 && w.startMS-group[len(group)-1].endMS > segmentGapMS {
-				if seg, ok := segmentOf(group); ok {
-					segments = append(segments, seg)
-				}
-				group = nil
-			}
-			group = append(group, w)
-		}
-		if seg, ok := segmentOf(group); ok {
-			segments = append(segments, seg)
-		}
-	}
-
-	sort.SliceStable(segments, func(i, j int) bool {
-		if segments[i].StartMS != segments[j].StartMS {
-			return segments[i].StartMS < segments[j].StartMS
-		}
-		return segments[i].EndMS < segments[j].EndMS
-	})
-	return segments
-}
-
-// segmentOf joins one speaker's run of words into a transcript segment. It
-// returns ok=false when the run holds no usable text.
-func segmentOf(group []timedWord) (Segment, bool) {
-	if len(group) == 0 {
-		return Segment{}, false
-	}
-	texts := make([]string, 0, len(group))
-	end := group[0].endMS
-	for _, w := range group {
-		if t := strings.TrimSpace(w.text); t != "" {
-			texts = append(texts, t)
-		}
-		if w.endMS > end {
-			end = w.endMS
-		}
-	}
-	if len(texts) == 0 {
-		return Segment{}, false
-	}
-	return Segment{
-		ParticipantIdentity: group[0].identity,
-		ParticipantName:     group[0].name,
-		StartMS:             group[0].startMS,
-		EndMS:               end,
-		Text:                strings.Join(texts, " "),
-	}, true
 }
 
 func clampMS(seconds float64) int64 {

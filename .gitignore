@@ -1,7 +1,8 @@
-# binaries
+# binaries — anchored to repo root with "/". An unanchored "server" also
+# matches cmd/server/ and would silently drop the backend from every commit.
 /bin/
-server
-conference
+/server
+/conference
 
 # env / secrets
 .env
@@ -11,6 +12,8 @@ deployments/egress.local.yaml
 # deploy/ — every env file stays local; never commit (real values & templates)
 deploy/**/*.env
 deploy/**/*.env.*
+# deploy/ — SSH deploy keys and other local-only secrets
+deploy/secrets/
 
 # node
 web/node_modules/

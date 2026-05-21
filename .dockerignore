@@ -7,11 +7,12 @@
 .idea
 .vscode
 
-# build outputs / artifacts — regenerated inside the image
-bin/
-server
-conference
-public/
+# build outputs / artifacts — regenerated inside the image. Anchored with a
+# leading "/" so they match only the repo root, never cmd/server/ etc.
+/bin/
+/server
+/conference
+/public/
 web/node_modules/
 web/dist/
 web/.vite/

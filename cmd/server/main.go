@@ -1,0 +1,135 @@
+// Command server runs the conference backend: HTTP API, LiveKit control and
+// recording orchestration.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/botassist/conference/internal/api"
+	"github.com/botassist/conference/internal/apitokens"
+	"github.com/botassist/conference/internal/companies"
+	"github.com/botassist/conference/internal/config"
+	"github.com/botassist/conference/internal/database"
+	lk "github.com/botassist/conference/internal/livekit"
+	"github.com/botassist/conference/internal/lobby"
+	"github.com/botassist/conference/internal/ratelimit"
+	"github.com/botassist/conference/internal/recording"
+	"github.com/botassist/conference/internal/rooms"
+	"github.com/botassist/conference/internal/session"
+	"github.com/botassist/conference/internal/storage"
+	"github.com/botassist/conference/internal/transcription"
+	"github.com/botassist/conference/internal/users"
+)
+
+func main() {
+	migrateOnly := flag.Bool("migrate", false, "apply database migrations and exit")
+	flag.Parse()
+
+	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(log)
+
+	if err := run(*migrateOnly, log); err != nil {
+		log.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(migrateOnly bool, log *slog.Logger) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("load config: %w", err)
+	}
+
+	ctx := context.Background()
+	pool, err := database.Connect(ctx, cfg.DatabaseURL, cfg.DatabaseMaxConns)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	if err := database.Migrate(ctx, pool); err != nil {
+		return fmt.Errorf("run migrations: %w", err)
+	}
+	log.Info("database migrations applied")
+	if migrateOnly {
+		return nil
+	}
+
+	s3, err := storage.NewS3(cfg.S3)
+	if err != nil {
+		return fmt.Errorf("init s3: %w", err)
+	}
+	if s3 == nil {
+		log.Warn("S3 is not configured — recording endpoints will return HTTP 501")
+	}
+
+	lkClient := lk.NewClient(cfg.LiveKit, cfg.Room)
+	companiesSvc := companies.NewService(companies.NewRepository(pool))
+	usersSvc := users.NewService(users.NewRepository(pool))
+	apiTokensSvc := apitokens.NewService(apitokens.NewRepository(pool))
+	roomsSvc := rooms.NewService(rooms.NewRepository(pool))
+	recordingSvc := recording.NewService(recording.NewRepository(pool), lkClient, cfg.S3, s3, log)
+	sessionSvc := session.NewService(session.NewRepository(pool))
+	lobbySvc := lobby.NewService(lobby.NewRepository(pool))
+
+	transcriptionClient := transcription.NewClient(cfg.Transcription)
+	if transcriptionClient == nil {
+		log.Warn("transcription provider is not configured — meetings will not be transcribed")
+	}
+	transcriptionSvc := transcription.NewService(
+		transcription.NewRepository(pool), recording.NewRepository(pool),
+		sessionSvc, s3, transcriptionClient, log)
+
+	server := api.NewServer(
+		cfg, companiesSvc, usersSvc, roomsSvc, recordingSvc, sessionSvc,
+		transcriptionSvc, apiTokensSvc, lobbySvc, lkClient, s3, ratelimit.New(pool),
+		func(r *http.Request) error {
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			return pool.Ping(ctx)
+		},
+		log,
+	)
+
+	// Background sweeper: closes meetings whose LiveKit room emptied without a
+	// room_finished webhook (a recording egress can keep an empty room alive).
+	maintCtx, stopMaintenance := context.WithCancel(context.Background())
+	defer stopMaintenance()
+	go server.RunMaintenance(maintCtx)
+	go transcriptionSvc.RunWorker(maintCtx)
+
+	httpServer := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           server.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Info("http server listening", "addr", cfg.HTTPAddr)
+		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	select {
+	case err := <-errCh:
+		return err
+	case <-stop:
+		log.Info("shutting down")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return httpServer.Shutdown(shutdownCtx)
+	}
+}

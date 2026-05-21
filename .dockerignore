@@ -1,0 +1,31 @@
+# Build context for deploy/Dockerfile (the conference monolith image).
+# Keep this in sync: the image needs cmd/, internal/, web/ source, go.mod/sum.
+
+.git
+.github
+.gitignore
+.idea
+.vscode
+
+# build outputs / artifacts — regenerated inside the image
+bin/
+server
+conference
+public/
+web/node_modules/
+web/dist/
+web/.vite/
+
+# local-only state and dev files
+.env
+.env.local
+.e2e/
+e2e/
+session-audio/
+pgdata/
+*.log
+.DS_Store
+
+# never ship deploy secrets into an image layer
+deploy/conference.env
+deploy/livekit/.env

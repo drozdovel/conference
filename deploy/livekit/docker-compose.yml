@@ -1,0 +1,90 @@
+# LiveKit media stack for the conference platform.
+#
+# Runs on the production host as a plain `docker compose` project, *alongside*
+# CapRover (not as a CapRover app) — this keeps full control of the WebRTC
+# media ports and the headless-Chrome capability that CapRover's UI cannot set.
+#
+#   livekit-server  WebRTC SFU. Signaling on 7880 (internal — fronted by the
+#                   `livekit` CapRover proxy app for TLS). Media is muxed onto
+#                   a single UDP port (7882) plus a TCP fallback (7881), both
+#                   published on the host.
+#   egress          Recording worker (headless Chrome + GStreamer).
+#
+# Redis is reused from CapRover (the `redis` one-click app). Both services join
+# CapRover's overlay network, so they resolve srv-captain--redis and the
+# conference app, and are reachable by the livekit proxy — all by name.
+#
+# Config is passed inline via LIVEKIT_CONFIG / EGRESS_CONFIG_BODY; secrets are
+# interpolated from .env (see .env.example). NEVER commit .env.
+name: conference-livekit
+
+services:
+  livekit-server:
+    image: livekit/livekit-server:${LIVEKIT_VERSION:-v1.12.0}
+    restart: unless-stopped
+    environment:
+      # livekit-server reads its full config from the LIVEKIT_CONFIG env var.
+      LIVEKIT_CONFIG: |
+        port: 7880
+        log_level: info
+        rtc:
+          tcp_port: 7881
+          # All WebRTC media muxed onto one UDP port — only 7882/udp is opened.
+          udp_port: 7882
+          # Advertise the host's public IP for ICE (detected via STUN).
+          use_external_ip: true
+        redis:
+          address: srv-captain--redis:6379
+          password: ${REDIS_PASSWORD:?set REDIS_PASSWORD in deploy/livekit/.env}
+        keys:
+          ${LIVEKIT_API_KEY:?set LIVEKIT_API_KEY in .env}: ${LIVEKIT_API_SECRET:?set LIVEKIT_API_SECRET in .env}
+        webhook:
+          api_key: ${LIVEKIT_API_KEY}
+          urls:
+            - ${CONFERENCE_WEBHOOK_URL:-http://srv-captain--conference:8080/api/v1/media/webhook}
+        room:
+          empty_timeout: 300
+          departure_timeout: 20
+          max_participants: 50
+    ports:
+      - "7881:7881"          # ICE / TCP fallback
+      - "7882:7882/udp"      # ICE / UDP media (single muxed port)
+    networks:
+      caprover:
+        aliases:
+          - livekit-server
+
+  egress:
+    image: livekit/egress:${EGRESS_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      - livekit-server
+    cap_add:
+      - SYS_ADMIN            # headless-Chrome sandbox (LiveKit egress >= v1.7.6)
+    shm_size: 1gb            # Chrome needs a large /dev/shm for composite renders
+    environment:
+      # egress reads its full config from the EGRESS_CONFIG_BODY env var.
+      # S3 output is NOT set here — the conference backend supplies the storage
+      # target in every recording request.
+      EGRESS_CONFIG_BODY: |
+        redis:
+          address: srv-captain--redis:6379
+          password: ${REDIS_PASSWORD}
+        api_key: ${LIVEKIT_API_KEY}
+        api_secret: ${LIVEKIT_API_SECRET}
+        ws_url: ws://livekit-server:7880
+        insecure: true
+        logging:
+          level: info
+    networks:
+      caprover:
+        aliases:
+          - livekit-egress
+
+networks:
+  # CapRover's overlay — gives access to srv-captain--redis and the conference
+  # app, and lets the `livekit` CapRover proxy reach livekit-server. Created by
+  # CapRover as attachable, so plain compose containers may join it.
+  caprover:
+    external: true
+    name: captain-overlay-network

@@ -1,0 +1,6 @@
+# CapRover terminates TLS on :443 and proxies into this container on :80.
+# Caddy forwards to the LiveKit SFU running in the docker-compose stack;
+# `reverse_proxy` upgrades WebSocket connections automatically.
+:80 {
+	reverse_proxy livekit-server:7880
+}

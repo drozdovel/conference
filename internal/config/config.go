@@ -15,6 +15,10 @@ import (
 type Config struct {
 	HTTPAddr    string
 	CORSOrigins []string
+	// PublicDir is the directory holding the built SPA the API also serves
+	// (monolith deploy). When it has no index.html — local API-only dev — only
+	// the API routes stay active.
+	PublicDir string
 
 	DatabaseURL      string
 	DatabaseMaxConns int32
@@ -75,6 +79,7 @@ func Load() (Config, error) {
 	cfg := Config{
 		HTTPAddr:         env("HTTP_ADDR", ":8080"),
 		CORSOrigins:      splitCSV(env("CORS_ORIGINS", "http://localhost:5173")),
+		PublicDir:        env("PUBLIC_DIR", "public"),
 		DatabaseURL:      env("DATABASE_URL", ""),
 		DatabaseMaxConns: int32(envInt("DATABASE_MAX_CONNS", 10)),
 

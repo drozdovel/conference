@@ -163,9 +163,19 @@ web/               React 19 + Vite + Tailwind v4 SPA
 
 ## Production notes
 
+The production deployment is served from **`ailab.im`** — a single origin fronts
+the SPA, the `/api/v1` HTTP API, the `/mcp` endpoint and the Swagger docs.
+
 - Rotate `LIVEKIT_API_KEY`/`SECRET` and `JWT_SECRET`.
 - Serve the built SPA (`web/dist`) behind a CDN or reverse proxy; point it at the
-  API origin.
+  API origin and set `CORS_ORIGINS=https://ailab.im` on the API.
+- Build the SPA with `VITE_PUBLIC_URL=https://ailab.im` — committed in
+  `web/.env.production`, so `npm run build` picks it up automatically. Vite bakes
+  it into the bundle; it is the origin the Cabinet's MCP and docs links target.
+- The LiveKit webhook target in `deployments/livekit.yaml` is an **internal**
+  address — LiveKit reaches the API directly, not through `ailab.im`. In a
+  containerised deployment use the API's compose service name, e.g.
+  `http://api:8080/api/v1/media/webhook`.
 - LiveKit and egress need a publicly reachable signaling URL and UDP ports;
   the bundled compose file is for local development only.
 - Scale by running multiple API instances and additional egress workers;

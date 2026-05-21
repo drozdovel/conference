@@ -14,7 +14,9 @@ info:
     `member` с кодом `403`.
 servers:
   - url: /api/v1
-    description: Корень API с версией
+    description: Корень API с версией (текущий хост)
+  - url: https://ailab.im/api/v1
+    description: Продакшн
 
 tags:
   - name: Auth

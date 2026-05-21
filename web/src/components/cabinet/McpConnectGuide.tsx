@@ -4,12 +4,15 @@ import { toast } from 'sonner'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 
-// The MCP endpoint and the HTTP API share one server: in dev that is :8080, in
-// production the app's own origin. The MCP service is reachable at /mcp and the
-// Swagger reference at /api/v1/docs on that same origin.
-const apiBaseUrl = import.meta.env.DEV
-  ? 'http://localhost:8080'
-  : window.location.origin
+// The MCP endpoint, the HTTP API and the Swagger reference all share one
+// origin. In production that origin is fixed by VITE_PUBLIC_URL — baked into
+// the build by Vite (see web/.env.production); in dev the API runs on :8080.
+// A build without VITE_PUBLIC_URL falls back to the page's own origin, which
+// is correct as long as the SPA is served from that same shared origin.
+const apiBaseUrl = (
+  import.meta.env.VITE_PUBLIC_URL ||
+  (import.meta.env.DEV ? 'http://localhost:8080' : window.location.origin)
+).replace(/\/+$/, '')
 
 const mcpUrl = `${apiBaseUrl}/mcp`
 const docsUrl = `${apiBaseUrl}/api/v1/docs`

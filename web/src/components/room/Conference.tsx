@@ -4,7 +4,7 @@ import {
   RoomAudioRenderer,
   useTracks,
 } from '@livekit/components-react'
-import { Track } from 'livekit-client'
+import { ScreenSharePresets, Track } from 'livekit-client'
 import { ChevronLeft, ChevronRight, Circle } from 'lucide-react'
 import type { JoinResponse } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -23,6 +23,14 @@ interface Props {
   session: JoinResponse
   options: JoinOptions
   onLeave: () => void
+}
+
+const roomOptions = {
+  adaptiveStream: true,
+  dynacast: true,
+  publishDefaults: {
+    screenShareEncoding: ScreenSharePresets.h1080fps30.encoding,
+  },
 }
 
 export function Conference({ session, options, onLeave }: Props) {
@@ -47,7 +55,7 @@ export function Conference({ session, options, onLeave }: Props) {
       connect
       audio={options.microphone}
       video={options.camera}
-      options={{ adaptiveStream: true, dynacast: true }}
+      options={roomOptions}
       onDisconnected={() => setLeft(true)}
       className="flex h-screen flex-col bg-background"
     >

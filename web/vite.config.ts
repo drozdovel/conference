@@ -12,6 +12,12 @@ export default defineConfig({
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },
+  build: {
+    // Production build of the SPA goes into the Go project's public/ dir; the
+    // API server serves it from there as a monolith. See deploy/Dockerfile.
+    outDir: '../public',
+    emptyOutDir: true,
+  },
   server: {
     port: 5173,
     proxy: {

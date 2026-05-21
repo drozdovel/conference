@@ -207,6 +207,12 @@ func (s *Server) Handler() http.Handler {
 		})
 	})
 
+	// Single-page app: the built React frontend (web/ -> public/) is served
+	// for every path that is not an API route. spaFileServer falls through to
+	// index.html so client-side routing works. Registered last — the explicit
+	// /healthz, /readyz, /mcp and /api/v1 routes take precedence.
+	r.Handle("/*", spaFileServer(s.cfg.PublicDir))
+
 	return r
 }
 

@@ -8,11 +8,17 @@ conference
 .env.local
 deployments/livekit.local.yaml
 deployments/egress.local.yaml
+# deploy/ — every env file stays local; never commit (real values & templates)
+deploy/**/*.env
+deploy/**/*.env.*
 
 # node
 web/node_modules/
 web/dist/
 web/.vite/
+
+# monolith: production SPA built into public/, served by the Go server
+/public/
 
 # misc
 *.log

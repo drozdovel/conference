@@ -133,6 +133,9 @@ func (s *Server) Handler() http.Handler {
 		r.With(s.rateLimit("rooms:lobby-poll", 180, time.Minute)).Get("/rooms/{slug}/lobby/{requestId}", s.handleLobbyPoll)
 		r.Get("/rooms/{slug}/messages", s.handleListMessages)
 		r.With(s.rateLimit("rooms:chat", 120, time.Minute), s.requireRoomChat).Post("/rooms/{slug}/messages", s.handlePostMessage)
+		// Browser-recorded audio chunks for transcription. A participant streams
+		// one chunk every few seconds, so the limit allows many participants.
+		r.With(s.rateLimit("rooms:audio", 1200, time.Minute), s.requireRoomChat).Post("/rooms/{slug}/audio", s.handleUploadAudioChunk)
 
 		// Media-server webhook — authenticated by request signature, not session JWT.
 		r.Post("/media/webhook", s.handleWebhook)

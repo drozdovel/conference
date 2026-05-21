@@ -54,8 +54,12 @@ export function SessionVideo({ file }: Props) {
     )
   }
   return (
-    <div className="flex flex-col gap-2">
-      <video controls src={url} className="aspect-video w-full rounded-xl bg-black" />
+    <div className="flex min-w-0 flex-col gap-2">
+      <video
+        controls
+        src={url}
+        className="aspect-video max-h-[70vh] w-full rounded-xl bg-black object-contain"
+      />
       <a
         href={url}
         download
@@ -70,7 +74,7 @@ export function SessionVideo({ file }: Props) {
 
 function Placeholder({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex aspect-video w-full flex-col items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm text-muted-foreground">
+    <div className="flex aspect-video max-h-[70vh] w-full min-w-0 flex-col items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm text-muted-foreground">
       {children}
     </div>
   )

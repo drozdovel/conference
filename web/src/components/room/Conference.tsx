@@ -17,6 +17,7 @@ import { HostPanel } from '@/components/room/HostPanel'
 import { SessionLabelButton } from '@/components/room/SessionLabelButton'
 import { useRecordingState } from '@/components/room/useRecordingState'
 import { useRoomChat } from '@/components/room/useRoomChat'
+import { useAudioRecorder } from '@/components/room/useAudioRecorder'
 import { useLobby } from '@/components/room/useLobby'
 import type { JoinOptions } from '@/components/room/PreJoin'
 
@@ -58,7 +59,9 @@ export function Conference({ session, options, onLeave }: Props) {
       video={options.camera}
       options={roomOptions}
       onDisconnected={() => setLeft(true)}
-      className="flex h-screen flex-col bg-background"
+      // h-dvh (not h-screen): the dynamic viewport height excludes the mobile
+      // browser's address bar, so the control bar stays on-screen.
+      className="flex h-dvh flex-col bg-background"
     >
       <Stage session={session} />
       <RoomAudioRenderer />
@@ -78,6 +81,9 @@ function Stage({ session }: { session: JoinResponse }) {
   // Mounted unconditionally so incoming chat is never missed while the panel
   // is closed — it only counts unread messages and toasts a preview instead.
   const chat = useRoomChat(chatOpen, () => setChatOpen(true))
+  // Record this participant's microphone in the browser and stream it to the
+  // backend in chunks — the audio source for post-meeting transcription.
+  useAudioRecorder(session.roomName, session.chatToken)
   // Mounted unconditionally too, so a guest's arrival chimes and the waiting
   // count updates even while the host panel is closed.
   const lobby = useLobby(hostToken)
@@ -105,14 +111,14 @@ function Stage({ session }: { session: JoinResponse }) {
 
   return (
     <>
-      <header className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
+      <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-3 sm:gap-3 sm:px-4">
         <div className="min-w-0">
           <h1 className="truncate text-sm font-medium">{session.roomTitle}</h1>
           <p className="text-xs text-muted-foreground">
             {tracks.length} {tracks.length === 1 ? 'участник' : 'участников'}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           {!focusedTrack && totalPages > 1 ? (
             <div className="flex items-center gap-1">
               <Button
@@ -139,16 +145,16 @@ function Stage({ session }: { session: JoinResponse }) {
             </div>
           ) : null}
           {recording ? (
-            <span className="flex items-center gap-1.5 rounded-full bg-destructive/15 px-2.5 py-1 text-xs font-medium text-destructive">
+            <span className="flex items-center gap-1.5 rounded-full bg-destructive/15 px-2 py-1 text-xs font-medium text-destructive sm:px-2.5">
               <Circle className="h-2 w-2 animate-pulse fill-current" />
-              Идёт запись…
+              <span className="hidden sm:inline">Идёт запись…</span>
             </span>
           ) : null}
           {hostToken ? <SessionLabelButton hostToken={hostToken} /> : null}
         </div>
       </header>
 
-      <main className="flex min-h-0 flex-1">
+      <main className="relative flex min-h-0 flex-1">
         {focusedTrack && focusedTrackKey ? (
           <FocusedVideoStage
             tracks={tracks}

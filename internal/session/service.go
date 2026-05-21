@@ -201,6 +201,12 @@ func (s *Service) ParticipantNames(ctx context.Context, roomSessionID uuid.UUID)
 	return s.repo.ParticipantNames(ctx, roomSessionID)
 }
 
+// MeetingParticipants lists a meeting session's attendees with their join
+// times — used to place each participant's audio track on the timeline.
+func (s *Service) MeetingParticipants(ctx context.Context, roomSessionID uuid.UUID) ([]Participant, error) {
+	return s.repo.Participants(ctx, roomSessionID)
+}
+
 // PostMessage validates and stores a chat message in a room's live session,
 // creating the session if it does not exist yet.
 func (s *Service) PostMessage(ctx context.Context, roomID uuid.UUID, livekitRoom, identity, name, body string) (ChatMessage, error) {

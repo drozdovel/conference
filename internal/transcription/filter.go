@@ -39,3 +39,29 @@ func isHallucination(s apiSegment) bool {
 		s.CompressionRatio > maxCompressionRatio ||
 		s.AvgLogprob < minAvgLogprob
 }
+
+// timeRange is a [start, end] span of seconds.
+type timeRange struct{ start, end float64 }
+
+// hallucinatedRanges returns the time spans of the segments that scored as
+// hallucinations. Word-level timestamps falling inside one are dropped, so
+// word output gets the same silence/noise filtering as segment output.
+func hallucinatedRanges(segs []apiSegment) []timeRange {
+	var out []timeRange
+	for _, s := range segs {
+		if isHallucination(s) {
+			out = append(out, timeRange{s.Start, s.End})
+		}
+	}
+	return out
+}
+
+// inAnyRange reports whether t (seconds) falls within any of the ranges.
+func inAnyRange(ranges []timeRange, t float64) bool {
+	for _, r := range ranges {
+		if t >= r.start && t <= r.end {
+			return true
+		}
+	}
+	return false
+}

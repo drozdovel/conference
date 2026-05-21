@@ -37,7 +37,7 @@ export function HostPanel({ hostToken, lobby, open, onClose }: Props) {
   if (!open) return null
 
   return (
-    <aside className="flex w-80 shrink-0 flex-col border-l border-border bg-card">
+    <aside className="absolute inset-0 z-40 flex w-full flex-col border-l border-border bg-card sm:static sm:z-auto sm:w-80 sm:shrink-0">
       <div className="flex items-center justify-between border-b border-border px-4 py-3">
         <h2 className="text-sm font-semibold">Управление ведущего</h2>
         <Button variant="ghost" size="icon" onClick={onClose} title="Закрыть">

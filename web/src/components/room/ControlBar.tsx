@@ -53,7 +53,7 @@ export function ControlBar({
   }
 
   return (
-    <footer className="flex items-center justify-center gap-2 border-t border-border px-4 py-3">
+    <footer className="flex flex-wrap items-center justify-center gap-1.5 border-t border-border px-2 py-3 sm:gap-2 sm:px-4">
       <Button
         variant={isMicrophoneEnabled ? 'secondary' : 'destructive'}
         size="icon"
@@ -127,11 +127,11 @@ export function ControlBar({
       <Button
         variant="destructive"
         onClick={() => room.disconnect()}
-        title="Покинуть"
-        className="ml-2"
+        title={isHost ? 'Выйти' : 'Покинуть'}
+        className="ml-1 sm:ml-2"
       >
         <PhoneOff className="h-4 w-4" />
-        {isHost ? 'Выйти' : 'Покинуть'}
+        <span className="hidden sm:inline">{isHost ? 'Выйти' : 'Покинуть'}</span>
       </Button>
     </footer>
   )

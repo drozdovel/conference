@@ -10,16 +10,12 @@ import (
 	"sync"
 	"time"
 
-	"github.com/botassist/conference/internal/recording"
+	"github.com/botassist/conference/internal/session"
 	"github.com/botassist/conference/internal/storage"
 	"github.com/google/uuid"
 )
 
 const (
-	// How long to wait for participant-audio egresses to finish uploading
-	// before transcribing whatever is ready.
-	filesReadyTimeout  = 3 * time.Minute
-	filesReadyInterval = 4 * time.Second
 	// Overall budget for one transcription job.
 	jobTimeout = 30 * time.Minute
 	// Worker lease: processing jobs whose updated_at is older than this are
@@ -27,41 +23,44 @@ const (
 	processingLease     = 3 * time.Minute
 	processingHeartbeat = time.Minute
 	workerIdleInterval  = 5 * time.Second
+
+	// Audio chunks may still be uploading when a meeting ends; collectTracks
+	// waits until the chunk count stops growing, or this budget runs out.
+	chunkSettleTimeout  = 2 * time.Minute
+	chunkSettleInterval = 5 * time.Second
+
+	// segmentGapMS: a pause longer than this between two words of the same
+	// speaker starts a new transcript segment.
+	segmentGapMS = 1200
 )
 
-// Participants resolves a meeting's participant identities to the display names
-// the backend issued. session.Service satisfies it; transcription depends only
-// on this narrow interface to avoid importing the session package.
-type Participants interface {
-	ParticipantNames(ctx context.Context, roomSessionID uuid.UUID) (map[string]string, error)
-}
-
-// Service orchestrates post-meeting transcription: it waits for per-participant
-// audio recordings, transcribes them in parallel through the provider and
-// merges the result into a single speaker-attributed timeline.
+// Service orchestrates post-meeting transcription. Each participant's browser
+// uploads its own microphone audio in chunks; this service concatenates a
+// meeting's chunks per participant, transcribes them in parallel and merges
+// every word onto a single speaker-attributed timeline.
 type Service struct {
-	repo         *Repository
-	recordings   *recording.Repository
-	participants Participants
-	s3           *storage.S3
-	client       *Client
-	keepAudio    bool
-	log          *slog.Logger
+	repo      *Repository
+	sessions  *session.Service
+	s3        *storage.S3
+	s3Prefix  string
+	client    *Client
+	keepAudio bool
+	log       *slog.Logger
 }
 
 // NewService builds a transcription Service. It is inert (Enabled reports
 // false) unless both a storage backend and a transcription provider are
-// configured. keepAudio retains the per-participant audio after transcription
-// instead of purging it.
-func NewService(repo *Repository, recordings *recording.Repository, participants Participants, s3 *storage.S3, client *Client, keepAudio bool, log *slog.Logger) *Service {
+// configured. keepAudio retains the per-participant audio chunks after
+// transcription instead of purging them.
+func NewService(repo *Repository, sessions *session.Service, s3 *storage.S3, s3Prefix string, client *Client, keepAudio bool, log *slog.Logger) *Service {
 	return &Service{
-		repo:         repo,
-		recordings:   recordings,
-		participants: participants,
-		s3:           s3,
-		client:       client,
-		keepAudio:    keepAudio,
-		log:          log,
+		repo:      repo,
+		sessions:  sessions,
+		s3:        s3,
+		s3Prefix:  s3Prefix,
+		client:    client,
+		keepAudio: keepAudio,
+		log:       log,
 	}
 }
 
@@ -154,12 +153,18 @@ func (s *Service) startHeartbeat(ctx context.Context, transcriptID uuid.UUID) fu
 }
 
 func (s *Service) run(ctx context.Context, transcript Transcript) error {
-	files, err := s.waitForAudio(ctx, transcript.RoomSessionID)
+	parts, err := s.sessions.MeetingParticipants(ctx, transcript.RoomSessionID)
+	if err != nil {
+		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, truncate(err.Error(), 500))
+		return fmt.Errorf("list participants: %w", err)
+	}
+
+	tracks, err := s.collectTracks(ctx, transcript.RoomSessionID, parts)
 	if err != nil {
 		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, truncate(err.Error(), 500))
 		return err
 	}
-	if len(files) == 0 {
+	if len(tracks) == 0 {
 		s.log.Info("transcription skipped — no participant audio",
 			"roomSession", transcript.RoomSessionID)
 		if err := s.repo.SetStatus(ctx, transcript.ID, StatusComplete, ""); err != nil {
@@ -168,12 +173,13 @@ func (s *Service) run(ctx context.Context, transcript Transcript) error {
 		return nil
 	}
 
-	names := s.participantNames(ctx, transcript.RoomSessionID)
-	segments, transcribed, err := s.transcribeFiles(ctx, files, names)
+	words, transcribed, err := s.transcribeTracks(ctx, tracks)
 	if err != nil {
 		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, truncate(err.Error(), 500))
 		return err
 	}
+
+	segments := mergeWords(words)
 	if err := s.repo.ReplaceSegments(ctx, transcript.ID, segments); err != nil {
 		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, "could not store transcript")
 		return fmt.Errorf("store segments: %w", err)
@@ -182,161 +188,157 @@ func (s *Service) run(ctx context.Context, transcript Transcript) error {
 		return fmt.Errorf("finalize transcript: %w", err)
 	}
 	s.log.Info("transcription complete", "roomSession", transcript.RoomSessionID,
-		"files", len(files), "segments", len(segments))
+		"tracks", len(tracks), "segments", len(segments))
 
-	// Per-participant audio exists only as transcription input, so it is
-	// normally purged here to keep storage bounded — the composite video is
-	// always kept. keepAudio retains it instead, for debugging the pipeline.
+	// The audio chunks exist only as transcription input; purge them once the
+	// transcript is stored. keepAudio retains them for debugging the pipeline.
 	if !s.keepAudio {
-		s.purgeParticipantAudio(ctx, transcribed)
+		s.purgeChunks(ctx, transcript.RoomSessionID, transcribed)
 	} else {
 		s.log.Info("per-participant audio retained (keepAudio)",
-			"roomSession", transcript.RoomSessionID, "files", len(transcribed))
+			"roomSession", transcript.RoomSessionID, "tracks", len(transcribed))
 	}
 	return nil
 }
 
-// waitForAudio collects a meeting's participant-audio files once their egresses
-// have finished uploading, or once the wait budget runs out.
-func (s *Service) waitForAudio(ctx context.Context, roomSessionID uuid.UUID) ([]recording.File, error) {
-	deadline := time.Now().Add(filesReadyTimeout)
+// track is one participant's audio for a meeting: the ordered S3 keys of their
+// uploaded chunks plus the offset of their join from the meeting's start.
+type track struct {
+	identity  string
+	name      string
+	chunkKeys []string
+	offsetMS  int64
+}
+
+// collectTracks gathers each participant's uploaded audio chunks. Chunks may
+// still be arriving right after a meeting ends, so it waits until the total
+// chunk count stops growing (or the settle budget runs out) before returning.
+func (s *Service) collectTracks(ctx context.Context, roomSessionID uuid.UUID, parts []session.Participant) ([]track, error) {
+	type withChunks struct {
+		p    session.Participant
+		keys []string
+	}
+
+	deadline := time.Now().Add(chunkSettleTimeout)
+	prevTotal := -1
 	for {
-		sessions, err := s.recordings.SessionsByRoomSession(ctx, roomSessionID)
-		if err != nil {
-			return nil, fmt.Errorf("list recording sessions: %w", err)
-		}
-
-		var ready []recording.File
-		pending := false
-		for _, rs := range sessions {
-			files, err := s.recordings.FilesBySession(ctx, rs.ID)
+		var found []withChunks
+		total := 0
+		for _, p := range parts {
+			dir := storage.AudioChunkDir(s.s3Prefix, roomSessionID.String(), p.Identity)
+			keys, err := s.s3.List(ctx, dir)
 			if err != nil {
-				return nil, fmt.Errorf("list recording files: %w", err)
+				return nil, fmt.Errorf("list audio chunks: %w", err)
 			}
-			for _, f := range files {
-				if f.Kind != recording.KindParticipantAudio {
-					continue
-				}
-				switch f.Status {
-				case recording.FileComplete:
-					if f.S3Key != "" {
-						ready = append(ready, f)
-					}
-				case recording.FileStarting, recording.FileActive:
-					pending = true
-				}
+			if len(keys) == 0 {
+				continue
 			}
+			found = append(found, withChunks{p: p, keys: keys})
+			total += len(keys)
 		}
 
-		if !pending || time.Now().After(deadline) {
-			return ready, nil
+		if total == prevTotal || time.Now().After(deadline) {
+			// Anchor every track to the earliest joiner, so each speaker's
+			// audio is offset onto one shared meeting timeline.
+			if len(found) == 0 {
+				return nil, nil
+			}
+			origin := found[0].p.JoinedAt
+			for _, f := range found {
+				if f.p.JoinedAt.Before(origin) {
+					origin = f.p.JoinedAt
+				}
+			}
+			tracks := make([]track, 0, len(found))
+			for _, f := range found {
+				offset := f.p.JoinedAt.Sub(origin).Milliseconds()
+				if offset < 0 {
+					offset = 0
+				}
+				tracks = append(tracks, track{
+					identity:  f.p.Identity,
+					name:      trackName(f.p),
+					chunkKeys: f.keys,
+					offsetMS:  offset,
+				})
+			}
+			return tracks, nil
 		}
+		prevTotal = total
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(filesReadyInterval):
+		case <-time.After(chunkSettleInterval):
 		}
 	}
 }
 
-// participantNames loads the meeting's identity → display name map. A lookup
-// failure is not fatal: segments simply fall back to the name LiveKit reported
-// on the audio file, so transcription still completes.
-func (s *Service) participantNames(ctx context.Context, roomSessionID uuid.UUID) map[string]string {
-	if s.participants == nil {
-		return nil
+// trackName is the participant's display name, or their identity when the
+// registry never recorded a name.
+func trackName(p session.Participant) string {
+	if p.Name != "" {
+		return p.Name
 	}
-	names, err := s.participants.ParticipantNames(ctx, roomSessionID)
-	if err != nil {
-		s.log.Warn("resolve participant names", "err", err, "roomSession", roomSessionID)
-		return nil
-	}
-	return names
+	return p.Identity
 }
 
-// resolveName picks the display name for a participant's audio file: the name
-// the backend recorded at join time wins, then whatever LiveKit reported on the
-// file, and finally the raw identity so a speaker is never left blank.
-func resolveName(names map[string]string, f recording.File) string {
-	if n := names[f.ParticipantIdentity]; n != "" {
-		return n
-	}
-	if f.ParticipantName != "" {
-		return f.ParticipantName
-	}
-	return f.ParticipantIdentity
-}
-
-// transcribeFiles transcribes each participant's audio in parallel and merges
-// every utterance onto one meeting timeline. It also returns the files that
-// transcribed without error, so their now-redundant audio can be purged.
-func (s *Service) transcribeFiles(ctx context.Context, files []recording.File, names map[string]string) ([]Segment, []recording.File, error) {
-	origin := earliestStart(files)
-
+func (s *Service) transcribeTracks(ctx context.Context, tracks []track) ([]timedWord, []track, error) {
 	var (
-		mu          sync.Mutex
-		segments    []Segment
-		transcribed []recording.File
-		firstErr    error
-		wg          sync.WaitGroup
+		mu       sync.Mutex
+		words    []timedWord
+		ok       []track
+		firstErr error
+		wg       sync.WaitGroup
 	)
-	for _, f := range files {
+	for _, t := range tracks {
 		wg.Add(1)
-		go func(f recording.File) {
+		go func(t track) {
 			defer wg.Done()
-			fileSegments, err := s.transcribeFile(ctx, f, origin, names)
+			tw, err := s.transcribeTrack(ctx, t)
 
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				s.log.Error("transcribe participant audio", "err", err,
-					"identity", f.ParticipantIdentity, "key", f.S3Key)
+				s.log.Error("transcribe participant audio", "err", err, "identity", t.identity)
 				if firstErr == nil {
 					firstErr = err
 				}
 				return
 			}
-			segments = append(segments, fileSegments...)
-			transcribed = append(transcribed, f)
-		}(f)
+			words = append(words, tw...)
+			ok = append(ok, t)
+		}(t)
 	}
 	wg.Wait()
 
-	// Surface an error only when nothing could be transcribed; a partial
+	// Surface an error only when no track could be transcribed; a partial
 	// result (some participants succeeded) is still worth keeping.
-	if len(segments) == 0 && firstErr != nil {
+	if len(ok) == 0 && firstErr != nil {
 		return nil, nil, firstErr
 	}
-	sort.SliceStable(segments, func(i, j int) bool {
-		if segments[i].StartMS != segments[j].StartMS {
-			return segments[i].StartMS < segments[j].StartMS
-		}
-		return segments[i].EndMS < segments[j].EndMS
-	})
-	return segments, transcribed, nil
+	return words, ok, nil
 }
 
-func (s *Service) transcribeFile(ctx context.Context, f recording.File, origin time.Time, names map[string]string) ([]Segment, error) {
-	audio, err := s.s3.Download(ctx, f.S3Key)
+func (s *Service) transcribeTrack(ctx context.Context, t track) ([]timedWord, error) {
+	audio, err := s.downloadChunks(ctx, t.chunkKeys)
 	if err != nil {
-		return nil, fmt.Errorf("download audio: %w", err)
+		return nil, err
 	}
 
-	// Per-participant tracks are mostly silence; strip it so Whisper does not
-	// abandon a 30-second decoding window on its silent lead-in (see audio.go).
-	filename := audioFilename(f.S3Key)
+	// Strip silence so Whisper does not abandon a 30-second decoding window on
+	// a silent lead-in, then transcribe whatever speech remains (see audio.go).
+	filename := "audio.webm"
 	var regions []speechRegion
 	trimmed, trimRegions, err := stripSilence(ctx, audio)
 	switch {
 	case errors.Is(err, errNoSpeech):
-		s.log.Info("transcription skipped — file has no speech",
-			"identity", f.ParticipantIdentity, "key", f.S3Key)
+		s.log.Info("transcription skipped — track has no speech", "identity", t.identity)
 		return nil, nil
 	case err != nil:
 		s.log.Warn("silence strip failed; transcribing original audio",
-			"err", err, "identity", f.ParticipantIdentity, "key", f.S3Key)
+			"err", err, "identity", t.identity)
 	default:
-		audio, regions, filename = trimmed, trimRegions, wavFilename(filename)
+		audio, regions, filename = trimmed, trimRegions, "audio.wav"
 	}
 
 	result, err := s.client.Transcribe(ctx, filename, audio)
@@ -345,90 +347,130 @@ func (s *Service) transcribeFile(ctx context.Context, f recording.File, origin t
 	}
 	if result.Dropped > 0 {
 		s.log.Info("dropped hallucinated transcription segments",
-			"dropped", result.Dropped,
-			"identity", f.ParticipantIdentity, "key", f.S3Key)
+			"dropped", result.Dropped, "identity", t.identity)
 	}
-	return buildSegments(result, regions, f, origin, names), nil
+	return trackWords(result, regions, t), nil
 }
 
-// purgeParticipantAudio drops the per-participant audio of files that were
-// transcribed: it served only as transcription input, and keeping it would
-// grow S3 storage without bound. The S3 object is removed first so a partial
-// failure leaves a findable row rather than an orphaned object; the kind guard
-// on DeleteParticipantAudioFile keeps the composite video safe. Best-effort —
-// the transcript is already stored, so a failed cleanup is logged, not surfaced.
-func (s *Service) purgeParticipantAudio(ctx context.Context, files []recording.File) {
-	for _, f := range files {
-		if f.S3Key != "" {
-			if err := s.s3.Delete(ctx, f.S3Key); err != nil {
-				s.log.Warn("purge transcribed audio: storage delete failed",
-					"err", err, "key", f.S3Key, "file", f.ID)
-				continue
-			}
+// downloadChunks fetches a track's chunks and concatenates them. The chunks of
+// a browser MediaRecorder stream are continuation fragments — joined in order
+// they form one valid media file.
+func (s *Service) downloadChunks(ctx context.Context, keys []string) ([]byte, error) {
+	var buf []byte
+	for _, key := range keys {
+		data, err := s.s3.Download(ctx, key)
+		if err != nil {
+			return nil, fmt.Errorf("download chunk %q: %w", key, err)
 		}
-		if err := s.recordings.DeleteParticipantAudioFile(ctx, f.ID); err != nil {
-			s.log.Warn("purge transcribed audio: row delete failed",
-				"err", err, "file", f.ID)
+		buf = append(buf, data...)
+	}
+	return buf, nil
+}
+
+// purgeChunks drops the audio chunks of tracks that were transcribed — they
+// served only as transcription input. Best-effort: the transcript is already
+// stored, so a failed cleanup is logged, not surfaced.
+func (s *Service) purgeChunks(ctx context.Context, roomSessionID uuid.UUID, tracks []track) {
+	for _, t := range tracks {
+		dir := storage.AudioChunkDir(s.s3Prefix, roomSessionID.String(), t.identity)
+		if err := s.s3.DeletePrefix(ctx, dir); err != nil {
+			s.log.Warn("purge transcribed audio chunks", "err", err, "identity", t.identity)
 		}
 	}
 }
 
-// buildSegments places a provider result onto the meeting timeline: each
-// utterance's timestamps are mapped from the silence-stripped clock back onto
-// the original recording, then shifted by the file's offset from the earliest
-// egress so every speaker shares one clock.
-func buildSegments(result Result, regions []speechRegion, f recording.File, origin time.Time, names map[string]string) []Segment {
-	offsetMS := fileStart(f).Sub(origin).Milliseconds()
-	if offsetMS < 0 {
-		offsetMS = 0
+// timedWord is one word placed on the shared meeting timeline.
+type timedWord struct {
+	identity string
+	name     string
+	startMS  int64
+	endMS    int64
+	text     string
+}
+
+// trackWords places a provider result onto the meeting timeline: each word's
+// timestamps are mapped from the silence-stripped clock back onto the original
+// recording, then shifted by the track's offset so every speaker shares one
+// clock. Falls back to utterance-level spans when the provider returns no words.
+func trackWords(result Result, regions []speechRegion, t track) []timedWord {
+	place := func(start, end float64, text string) timedWord {
+		s := remapTime(regions, start)
+		e := remapTime(regions, end)
+		if e < s {
+			e = s
+		}
+		return timedWord{
+			identity: t.identity,
+			name:     t.name,
+			startMS:  t.offsetMS + clampMS(s),
+			endMS:    t.offsetMS + clampMS(e),
+			text:     text,
+		}
 	}
 
-	name := resolveName(names, f)
-	out := make([]Segment, 0, len(result.Utterances))
+	if len(result.Words) > 0 {
+		out := make([]timedWord, 0, len(result.Words))
+		for _, w := range result.Words {
+			out = append(out, place(w.Start, w.End, w.Text))
+		}
+		return out
+	}
+	out := make([]timedWord, 0, len(result.Utterances))
 	for _, u := range result.Utterances {
-		start := remapTime(regions, u.Start)
-		end := remapTime(regions, u.End)
-		if end < start {
-			end = start
-		}
-		out = append(out, Segment{
-			ParticipantIdentity: f.ParticipantIdentity,
-			ParticipantName:     name,
-			StartMS:             offsetMS + clampMS(start),
-			EndMS:               offsetMS + clampMS(end),
-			Text:                u.Text,
-		})
+		out = append(out, place(u.Start, u.End, u.Text))
 	}
 	return out
 }
 
-func earliestStart(files []recording.File) time.Time {
-	origin := fileStart(files[0])
-	for _, f := range files[1:] {
-		if t := fileStart(f); t.Before(origin) {
-			origin = t
+// mergeWords interleaves every track's words on the meeting timeline and groups
+// consecutive words of one speaker into segments. A speaker change or a pause
+// longer than segmentGapMS breaks a segment — so an interruption on another
+// track lands exactly where it happened, not after the speaker's whole turn.
+func mergeWords(words []timedWord) []Segment {
+	sort.SliceStable(words, func(i, j int) bool {
+		if words[i].startMS != words[j].startMS {
+			return words[i].startMS < words[j].startMS
 		}
-	}
-	return origin
-}
+		return words[i].endMS < words[j].endMS
+	})
 
-// fileStart is when a participant's audio egress began — the anchor for
-// aligning that file's segments onto the shared meeting timeline.
-func fileStart(f recording.File) time.Time {
-	if f.StartedAt != nil {
-		return *f.StartedAt
+	var groups [][]timedWord
+	for _, w := range words {
+		if n := len(groups); n > 0 {
+			g := groups[n-1]
+			prev := g[len(g)-1]
+			if prev.identity == w.identity && w.startMS-prev.endMS <= segmentGapMS {
+				groups[n-1] = append(g, w)
+				continue
+			}
+		}
+		groups = append(groups, []timedWord{w})
 	}
-	return f.CreatedAt
-}
 
-func audioFilename(s3Key string) string {
-	if i := strings.LastIndexByte(s3Key, '/'); i >= 0 && i+1 < len(s3Key) {
-		return s3Key[i+1:]
+	segments := make([]Segment, 0, len(groups))
+	for _, g := range groups {
+		texts := make([]string, 0, len(g))
+		end := g[0].endMS
+		for _, w := range g {
+			if t := strings.TrimSpace(w.text); t != "" {
+				texts = append(texts, t)
+			}
+			if w.endMS > end {
+				end = w.endMS
+			}
+		}
+		if len(texts) == 0 {
+			continue
+		}
+		segments = append(segments, Segment{
+			ParticipantIdentity: g[0].identity,
+			ParticipantName:     g[0].name,
+			StartMS:             g[0].startMS,
+			EndMS:               end,
+			Text:                strings.Join(texts, " "),
+		})
 	}
-	if s3Key == "" {
-		return "audio.ogg"
-	}
-	return s3Key
+	return segments
 }
 
 func clampMS(seconds float64) int64 {

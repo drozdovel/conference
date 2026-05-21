@@ -86,8 +86,8 @@ func run(migrateOnly bool, log *slog.Logger) error {
 		log.Warn("transcription provider is not configured — meetings will not be transcribed")
 	}
 	transcriptionSvc := transcription.NewService(
-		transcription.NewRepository(pool), recording.NewRepository(pool),
-		sessionSvc, s3, transcriptionClient, cfg.Transcription.KeepAudio, log)
+		transcription.NewRepository(pool), sessionSvc, s3, cfg.S3.Prefix,
+		transcriptionClient, cfg.Transcription.KeepAudio, log)
 
 	server := api.NewServer(
 		cfg, companiesSvc, usersSvc, roomsSvc, recordingSvc, sessionSvc,

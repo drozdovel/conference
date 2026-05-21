@@ -289,6 +289,27 @@ func (r *Repository) ParticipantNames(ctx context.Context, roomSessionID uuid.UU
 	return out, rows.Err()
 }
 
+// Participants lists a meeting session's attendees, oldest join first.
+func (r *Repository) Participants(ctx context.Context, roomSessionID uuid.UUID) ([]Participant, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT identity, display_name, joined_at FROM meeting_participants
+		WHERE room_session_id = $1 ORDER BY joined_at`, roomSessionID)
+	if err != nil {
+		return nil, fmt.Errorf("query participants: %w", err)
+	}
+	defer rows.Close()
+
+	var out []Participant
+	for rows.Next() {
+		var p Participant
+		if err := rows.Scan(&p.Identity, &p.Name, &p.JoinedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // MessagesBySession lists a session's chat messages, oldest first.
 func (r *Repository) MessagesBySession(ctx context.Context, sessionID uuid.UUID) ([]ChatMessage, error) {
 	rows, err := r.pool.Query(ctx, `

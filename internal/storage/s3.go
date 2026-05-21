@@ -6,10 +6,12 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
 	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -102,6 +104,50 @@ func (s *S3) Delete(ctx context.Context, key string) error {
 	}
 	if err := s.client.RemoveObject(ctx, s.bucket, key, minio.RemoveObjectOptions{}); err != nil {
 		return fmt.Errorf("remove object %q: %w", key, err)
+	}
+	return nil
+}
+
+// Upload stores an object. Used to persist browser-recorded audio chunks
+// streamed up by participants during a meeting.
+func (s *S3) Upload(ctx context.Context, key, contentType string, data []byte) error {
+	if key == "" {
+		return fmt.Errorf("empty object key")
+	}
+	_, err := s.client.PutObject(ctx, s.bucket, key, bytes.NewReader(data), int64(len(data)),
+		minio.PutObjectOptions{ContentType: contentType})
+	if err != nil {
+		return fmt.Errorf("upload object %q: %w", key, err)
+	}
+	return nil
+}
+
+// List returns every object key under a prefix, sorted ascending — so chunk
+// keys, which are zero-padded sequence numbers, come back in recording order.
+func (s *S3) List(ctx context.Context, prefix string) ([]string, error) {
+	var keys []string
+	for obj := range s.client.ListObjects(ctx, s.bucket,
+		minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
+		if obj.Err != nil {
+			return nil, fmt.Errorf("list %q: %w", prefix, obj.Err)
+		}
+		keys = append(keys, obj.Key)
+	}
+	sort.Strings(keys)
+	return keys, nil
+}
+
+// DeletePrefix removes every object under a prefix. Used to drop a meeting's
+// audio chunks once they have been transcribed.
+func (s *S3) DeletePrefix(ctx context.Context, prefix string) error {
+	keys, err := s.List(ctx, prefix)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if err := s.Delete(ctx, key); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -52,6 +52,14 @@ type Summary struct {
 	TranscriptStatus string `json:"transcriptStatus"`
 }
 
+// Participant is one attendee of a meeting session, from the per-meeting
+// registry. JoinedAt anchors their audio track on the shared timeline.
+type Participant struct {
+	Identity string    `json:"identity"`
+	Name     string    `json:"name"`
+	JoinedAt time.Time `json:"joinedAt"`
+}
+
 // ChatMessage is a single in-room chat message.
 type ChatMessage struct {
 	ID                  uuid.UUID `json:"id"`

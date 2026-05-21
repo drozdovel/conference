@@ -72,7 +72,22 @@ type TranscriptionConfig struct {
 	// instead of purging them. Useful while debugging the transcription
 	// pipeline; set false to reclaim the storage once it is trusted.
 	KeepAudio bool
+	// Mode selects the transcription pipeline. "tracks" (default) transcribes
+	// each participant's browser-recorded audio separately and merges them;
+	// "composite" sends the single composite-video audio to the diarizing
+	// ElevenLabs Scribe provider and disables the browser recorder.
+	Mode string
+	// Scribe* configure the ElevenLabs Scribe provider used by "composite"
+	// mode. ScribeBaseURL may be the API itself or a reverse proxy; a trailing
+	// "/v1" is optional. Scribe is unavailable while ScribeAPIKey is empty.
+	ScribeBaseURL string
+	ScribeAPIKey  string
+	ScribeModel   string
 }
+
+// CompositeMode reports whether transcription runs in single-file diarized
+// ("composite") mode rather than per-participant ("tracks") mode.
+func (t TranscriptionConfig) CompositeMode() bool { return t.Mode == "composite" }
 
 // Load reads .env (if present) and resolves configuration, failing fast on
 // missing required values.
@@ -115,11 +130,15 @@ func Load() (Config, error) {
 		// single block of aggregator credentials be shared with the voice
 		// project; nothing here is tied to a specific vendor.
 		Transcription: TranscriptionConfig{
-			BaseURL:   envAny("", "TRANSCRIPTION_BASE_URL", "COMMON_BASE_URL"),
-			APIKey:    envAny("", "TRANSCRIPTION_API_KEY", "COMMON_API_KEY"),
-			Model:     env("TRANSCRIPTION_MODEL", "openai/whisper-1"),
-			Language:  env("TRANSCRIPTION_LANGUAGE", ""),
-			KeepAudio: envBool("TRANSCRIPTION_KEEP_AUDIO", true),
+			BaseURL:       envAny("", "TRANSCRIPTION_BASE_URL", "COMMON_BASE_URL"),
+			APIKey:        envAny("", "TRANSCRIPTION_API_KEY", "COMMON_API_KEY"),
+			Model:         env("TRANSCRIPTION_MODEL", "openai/whisper-1"),
+			Language:      env("TRANSCRIPTION_LANGUAGE", ""),
+			KeepAudio:     envBool("TRANSCRIPTION_KEEP_AUDIO", true),
+			Mode:          env("TRANSCRIPTION_MODE", "tracks"),
+			ScribeBaseURL: envAny("https://elevenlabs.botamin-proxy.ru", "ELEVENLABS_API_BASE", "ELEVENLABS_BASE_URL"),
+			ScribeAPIKey:  env("ELEVENLABS_API_KEY", ""),
+			ScribeModel:   env("ELEVENLABS_TRANSCRIBE_MODEL", "scribe_v1"),
 		},
 	}
 

@@ -126,6 +126,9 @@ export interface JoinResponse {
   displayName: string
   chatToken: string
   isHost: boolean
+  /** recordAudio asks the browser to record and upload the local microphone
+   *  for transcription. It is off in "composite" transcription mode. */
+  recordAudio: boolean
   /** roomId and hostToken are present only for a host. hostToken is a
    *  room-scoped credential that authorizes the /host control API — it lets
    *  a password-host (who has no company session) run host controls. */

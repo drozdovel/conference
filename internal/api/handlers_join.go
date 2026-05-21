@@ -176,6 +176,9 @@ func (s *Server) buildJoinResponse(w http.ResponseWriter, ctx context.Context, r
 		DisplayName: displayName,
 		ChatToken:   chatToken,
 		IsHost:      host,
+		// Browser audio recording feeds "tracks"-mode transcription; in
+		// "composite" mode the composite-video audio is used instead.
+		RecordAudio: s.s3 != nil && !s.cfg.Transcription.CompositeMode(),
 	}
 
 	// A host needs a room-scoped credential to reach the host-control API: a

@@ -82,12 +82,14 @@ func run(migrateOnly bool, log *slog.Logger) error {
 	lobbySvc := lobby.NewService(lobby.NewRepository(pool))
 
 	transcriptionClient := transcription.NewClient(cfg.Transcription)
-	if transcriptionClient == nil {
+	scribeClient := transcription.NewScribeClient(cfg.Transcription)
+	if transcriptionClient == nil && scribeClient == nil {
 		log.Warn("transcription provider is not configured — meetings will not be transcribed")
 	}
 	transcriptionSvc := transcription.NewService(
-		transcription.NewRepository(pool), sessionSvc, s3, cfg.S3.Prefix,
-		transcriptionClient, cfg.Transcription.KeepAudio, log)
+		transcription.NewRepository(pool), recording.NewRepository(pool), sessionSvc,
+		s3, cfg.S3.Prefix, transcriptionClient, scribeClient,
+		cfg.Transcription.CompositeMode(), cfg.Transcription.KeepAudio, log)
 
 	server := api.NewServer(
 		cfg, companiesSvc, usersSvc, roomsSvc, recordingSvc, sessionSvc,

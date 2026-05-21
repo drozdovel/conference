@@ -30,7 +30,11 @@ function pickMimeType(): string {
  * muted is not transcribed. Recording silence (rather than pausing) keeps the
  * track's clock aligned with wall time, so the transcript timeline stays exact.
  */
-export function useAudioRecorder(slug: string, chatToken: string | undefined) {
+export function useAudioRecorder(
+  slug: string,
+  chatToken: string | undefined,
+  enabled: boolean,
+) {
   const { isMicrophoneEnabled } = useLocalParticipant()
   const streamRef = useRef<MediaStream | null>(null)
   // Latest mute state, readable from the async start() below without re-running.
@@ -38,7 +42,7 @@ export function useAudioRecorder(slug: string, chatToken: string | undefined) {
   micEnabledRef.current = isMicrophoneEnabled
 
   useEffect(() => {
-    if (!chatToken || typeof MediaRecorder === 'undefined') {
+    if (!enabled || !chatToken || typeof MediaRecorder === 'undefined') {
       return
     }
 
@@ -105,7 +109,7 @@ export function useAudioRecorder(slug: string, chatToken: string | undefined) {
       streamRef.current?.getTracks().forEach((track) => track.stop())
       streamRef.current = null
     }
-  }, [slug, chatToken])
+  }, [slug, chatToken, enabled])
 
   // Mirror LiveKit mute onto the recording track as it changes.
   useEffect(() => {

@@ -279,6 +279,39 @@ func trimToSpans(ctx context.Context, audio []byte, spans []span) ([]byte, error
 	return trimmed, nil
 }
 
+// extractAudio strips the audio out of a video file as a compact mono MP3 —
+// the upload for "composite" transcription mode, which sends the meeting's
+// composite-video audio as a single file to the diarizing provider.
+func extractAudio(ctx context.Context, video []byte) ([]byte, error) {
+	tmp, err := os.CreateTemp("", "composite-*.mp4")
+	if err != nil {
+		return nil, fmt.Errorf("create temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(video); err != nil {
+		tmp.Close()
+		return nil, fmt.Errorf("write temp video: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("close temp video: %w", err)
+	}
+
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-nostdin", "-y",
+		"-i", tmpName, "-vn", "-ac", "1", "-c:a", "libmp3lame", "-b:a", "64k",
+		"-f", "mp3", "pipe:1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("ffmpeg extract audio: %w (%s)", err, truncate(stderr.String(), 200))
+	}
+	if stdout.Len() == 0 {
+		return nil, errors.New("ffmpeg produced empty audio")
+	}
+	return stdout.Bytes(), nil
+}
+
 // concatGraph builds an ffmpeg filter_complex that trims each span from the
 // input and concatenates them in order onto one output pad named [out].
 func concatGraph(spans []span) string {

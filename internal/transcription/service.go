@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/botassist/conference/internal/recording"
 	"github.com/botassist/conference/internal/session"
 	"github.com/botassist/conference/internal/storage"
 	"github.com/google/uuid"
@@ -28,41 +29,62 @@ const (
 	// waits until the chunk count stops growing, or this budget runs out.
 	chunkSettleTimeout  = 2 * time.Minute
 	chunkSettleInterval = 5 * time.Second
+
+	// "composite" mode waits this long for the composite-video egress to
+	// finish and upload before giving up on transcribing it.
+	compositeReadyTimeout  = 5 * time.Minute
+	compositeReadyInterval = 5 * time.Second
+	// compositeGapMS: in composite mode, a pause longer than this between a
+	// speaker's words starts a new transcript segment.
+	compositeGapMS = 1500
 )
 
-// Service orchestrates post-meeting transcription. Each participant's browser
-// uploads its own microphone audio in chunks; this service concatenates a
-// meeting's chunks per participant, transcribes them in parallel and merges
-// every word onto a single speaker-attributed timeline.
+// Service orchestrates post-meeting transcription. In "tracks" mode each
+// participant's browser-recorded audio is transcribed separately and merged;
+// in "composite" mode the single composite-video audio is sent to a diarizing
+// provider (ElevenLabs Scribe) which returns one speaker-attributed transcript.
 type Service struct {
-	repo      *Repository
-	sessions  *session.Service
-	s3        *storage.S3
-	s3Prefix  string
-	client    *Client
-	keepAudio bool
-	log       *slog.Logger
+	repo       *Repository
+	recordings *recording.Repository
+	sessions   *session.Service
+	s3         *storage.S3
+	s3Prefix   string
+	client     *Client
+	scribe     *ScribeClient
+	composite  bool
+	keepAudio  bool
+	log        *slog.Logger
 }
 
 // NewService builds a transcription Service. It is inert (Enabled reports
-// false) unless both a storage backend and a transcription provider are
+// false) unless a storage backend and the provider for the active mode are
 // configured. keepAudio retains the per-participant audio chunks after
 // transcription instead of purging them.
-func NewService(repo *Repository, sessions *session.Service, s3 *storage.S3, s3Prefix string, client *Client, keepAudio bool, log *slog.Logger) *Service {
+func NewService(repo *Repository, recordings *recording.Repository, sessions *session.Service, s3 *storage.S3, s3Prefix string, client *Client, scribe *ScribeClient, composite, keepAudio bool, log *slog.Logger) *Service {
 	return &Service{
-		repo:      repo,
-		sessions:  sessions,
-		s3:        s3,
-		s3Prefix:  s3Prefix,
-		client:    client,
-		keepAudio: keepAudio,
-		log:       log,
+		repo:       repo,
+		recordings: recordings,
+		sessions:   sessions,
+		s3:         s3,
+		s3Prefix:   s3Prefix,
+		client:     client,
+		scribe:     scribe,
+		composite:  composite,
+		keepAudio:  keepAudio,
+		log:        log,
 	}
 }
 
-// Enabled reports whether transcription can run.
+// Enabled reports whether transcription can run: storage plus the provider for
+// the active mode.
 func (s *Service) Enabled() bool {
-	return s.client != nil && s.s3 != nil
+	if s.s3 == nil {
+		return false
+	}
+	if s.composite {
+		return s.scribe != nil
+	}
+	return s.client != nil
 }
 
 // ByRoomSession returns a meeting session's transcript, or ErrNotFound.
@@ -148,7 +170,17 @@ func (s *Service) startHeartbeat(ctx context.Context, transcriptID uuid.UUID) fu
 	return func() { close(done) }
 }
 
+// run dispatches a claimed job to the pipeline for the active mode.
 func (s *Service) run(ctx context.Context, transcript Transcript) error {
+	if s.composite {
+		return s.runComposite(ctx, transcript)
+	}
+	return s.runTracks(ctx, transcript)
+}
+
+// runTracks transcribes each participant's browser-recorded audio separately
+// and merges the per-track transcripts onto one timeline.
+func (s *Service) runTracks(ctx context.Context, transcript Transcript) error {
 	parts, err := s.sessions.MeetingParticipants(ctx, transcript.RoomSessionID)
 	if err != nil {
 		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, truncate(err.Error(), 500))
@@ -194,6 +226,149 @@ func (s *Service) run(ctx context.Context, transcript Transcript) error {
 			"roomSession", transcript.RoomSessionID, "tracks", len(transcribed))
 	}
 	return nil
+}
+
+// runComposite transcribes the meeting's composite-video audio in a single
+// request through the diarizing provider, which returns one speaker-attributed
+// transcript.
+func (s *Service) runComposite(ctx context.Context, transcript Transcript) error {
+	key, err := s.waitForComposite(ctx, transcript.RoomSessionID)
+	if err != nil {
+		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, truncate(err.Error(), 500))
+		return err
+	}
+	if key == "" {
+		s.log.Info("transcription skipped — no composite video",
+			"roomSession", transcript.RoomSessionID)
+		if err := s.repo.SetStatus(ctx, transcript.ID, StatusComplete, ""); err != nil {
+			return fmt.Errorf("finalize empty transcript: %w", err)
+		}
+		return nil
+	}
+
+	video, err := s.s3.Download(ctx, key)
+	if err != nil {
+		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, "could not load recording")
+		return fmt.Errorf("download composite: %w", err)
+	}
+	audio, err := extractAudio(ctx, video)
+	if err != nil {
+		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, "could not read recording audio")
+		return fmt.Errorf("extract composite audio: %w", err)
+	}
+	result, err := s.scribe.Transcribe(ctx, "composite.mp3", audio)
+	if err != nil {
+		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, truncate(err.Error(), 500))
+		return err
+	}
+
+	segments := scribeSegments(result)
+	if err := s.repo.ReplaceSegments(ctx, transcript.ID, segments); err != nil {
+		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, "could not store transcript")
+		return fmt.Errorf("store segments: %w", err)
+	}
+	if err := s.repo.SetStatus(ctx, transcript.ID, StatusComplete, ""); err != nil {
+		return fmt.Errorf("finalize transcript: %w", err)
+	}
+	s.log.Info("transcription complete (composite)",
+		"roomSession", transcript.RoomSessionID, "segments", len(segments))
+	return nil
+}
+
+// waitForComposite waits for the meeting's composite-video recording to finish
+// uploading and returns its S3 key, or "" when there is no usable composite.
+func (s *Service) waitForComposite(ctx context.Context, roomSessionID uuid.UUID) (string, error) {
+	deadline := time.Now().Add(compositeReadyTimeout)
+	for {
+		sessions, err := s.recordings.SessionsByRoomSession(ctx, roomSessionID)
+		if err != nil {
+			return "", fmt.Errorf("list recording sessions: %w", err)
+		}
+		pending := false
+		for _, rs := range sessions {
+			files, err := s.recordings.FilesBySession(ctx, rs.ID)
+			if err != nil {
+				return "", fmt.Errorf("list recording files: %w", err)
+			}
+			for _, f := range files {
+				if f.Kind != recording.KindCompositeVideo {
+					continue
+				}
+				switch f.Status {
+				case recording.FileComplete:
+					if f.S3Key != "" {
+						return f.S3Key, nil
+					}
+				case recording.FileStarting, recording.FileActive:
+					pending = true
+				}
+			}
+		}
+		if !pending || time.Now().After(deadline) {
+			return "", nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(compositeReadyInterval):
+		}
+	}
+}
+
+// scribeSegments turns a diarized word timeline into transcript segments. Words
+// are grouped by speaker, and a speaker's run is broken at sentence boundaries
+// (and long pauses) into readable lines. Speakers get sequential display names
+// — diarization labels voices, it cannot recover who is who.
+func scribeSegments(result ScribeResult) []Segment {
+	speakerNames := map[string]string{}
+	displayName := func(speaker string) string {
+		if name, ok := speakerNames[speaker]; ok {
+			return name
+		}
+		name := fmt.Sprintf("Спикер %d", len(speakerNames)+1)
+		speakerNames[speaker] = name
+		return name
+	}
+
+	var segments []Segment
+	var run []ScribeWord
+	flush := func() {
+		if len(run) == 0 {
+			return
+		}
+		texts := make([]string, len(run))
+		for i, w := range run {
+			texts[i] = w.Text
+		}
+		segments = append(segments, Segment{
+			ParticipantIdentity: run[0].Speaker,
+			ParticipantName:     displayName(run[0].Speaker),
+			StartMS:             clampMS(run[0].Start),
+			EndMS:               clampMS(run[len(run)-1].End),
+			Text:                strings.Join(texts, " "),
+		})
+		run = nil
+	}
+
+	for _, w := range result.Words {
+		if len(run) > 0 {
+			prev := run[len(run)-1]
+			gap := int64((w.Start - prev.End) * 1000)
+			if w.Speaker != prev.Speaker || sentenceEnd(prev.Text) || gap > compositeGapMS {
+				flush()
+			}
+		}
+		run = append(run, w)
+	}
+	flush()
+	return segments
+}
+
+// sentenceEnd reports whether a word ends a sentence — a split point for
+// breaking a speaker's run into readable, sentence-sized segments.
+func sentenceEnd(word string) bool {
+	return strings.HasSuffix(word, ".") || strings.HasSuffix(word, "!") ||
+		strings.HasSuffix(word, "?") || strings.HasSuffix(word, "…")
 }
 
 // track is one participant's audio for a meeting: the ordered S3 keys of their

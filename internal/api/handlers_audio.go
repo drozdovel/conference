@@ -28,8 +28,10 @@ func (s *Server) handleUploadAudioChunk(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusUnauthorized, "invalid room credentials")
 		return
 	}
-	if s.s3 == nil {
-		writeError(w, http.StatusNotImplemented, "recording is not configured")
+	if s.s3 == nil || s.cfg.Transcription.CompositeMode() {
+		// No storage, or "composite" mode transcribes the composite video
+		// instead — the browser should not be recording at all.
+		writeError(w, http.StatusNotImplemented, "browser audio recording is disabled")
 		return
 	}
 

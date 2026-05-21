@@ -82,8 +82,9 @@ function Stage({ session }: { session: JoinResponse }) {
   // is closed — it only counts unread messages and toasts a preview instead.
   const chat = useRoomChat(chatOpen, () => setChatOpen(true))
   // Record this participant's microphone in the browser and stream it to the
-  // backend in chunks — the audio source for post-meeting transcription.
-  useAudioRecorder(session.roomName, session.chatToken)
+  // backend in chunks — the audio source for "tracks"-mode transcription.
+  // Disabled in "composite" mode, where the composite video is transcribed.
+  useAudioRecorder(session.roomName, session.chatToken, session.recordAudio)
   // Mounted unconditionally too, so a guest's arrival chimes and the waiting
   // count updates even while the host panel is closed.
   const lobby = useLobby(hostToken)

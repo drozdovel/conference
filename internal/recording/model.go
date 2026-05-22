@@ -23,15 +23,24 @@ const (
 	SessionFailed    SessionStatus = "failed"
 )
 
-// FileKind distinguishes the composite video from per-participant audio.
+// FileKind distinguishes the recorded artifacts: the raw per-track captures
+// taken during the call and the composite video rendered offline from them.
 type FileKind string
 
 const (
-	// KindCompositeVideo is the single mixed MP4 (grid layout, all participants).
+	// KindCompositeVideo is the single mixed MP4 (grid layout, all
+	// participants) — rendered offline by the composite worker from the raw
+	// captures below, not produced by an egress directly.
 	KindCompositeVideo FileKind = "composite_video"
 	// KindParticipantAudio is one isolated audio track per participant — used
 	// for transcription, where speaker attribution matters.
 	KindParticipantAudio FileKind = "participant_audio"
+	// KindParticipantVideo is one participant's camera video track, captured
+	// raw (no transcode) as an input to the offline composite render.
+	KindParticipantVideo FileKind = "participant_video"
+	// KindScreenShare is a screen-share video track, captured raw — kept at
+	// its native resolution so shared slides and code stay sharp.
+	KindScreenShare FileKind = "screen_share"
 )
 
 // FileStatus mirrors the LiveKit egress status.

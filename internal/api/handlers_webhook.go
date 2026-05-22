@@ -4,12 +4,18 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/botassist/conference/internal/recording"
 	"github.com/botassist/conference/internal/session"
+	"github.com/google/uuid"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/webhook"
 )
+
+// autoRecordStartTimeout bounds the background egress dispatch kicked off when
+// the first participant joins a room.
+const autoRecordStartTimeout = 45 * time.Second
 
 // handleWebhook receives LiveKit server webhooks. The request is verified
 // against the API key/secret before any event is processed.
@@ -79,14 +85,30 @@ func (s *Server) onParticipantJoined(ctx context.Context, event *livekit.Webhook
 	if s.s3 == nil {
 		return
 	}
-	rec, err := s.recording.Start(ctx, rm.ID, meeting.ID, rm.Slug, "auto")
+	// Dispatch the egress off the webhook request path: starting an egress can
+	// take tens of seconds, and blocking the webhook response that long makes
+	// LiveKit treat delivery as failed and re-send the event — every
+	// redelivery would spawn another recording attempt.
+	go s.autoStartRecording(rm.ID, meeting.ID, rm.Slug)
+}
+
+// autoStartRecording starts the composite recording for a freshly-joined room.
+// It runs in its own goroutine off the webhook path, so it cannot use the
+// request context (cancelled once the webhook returns) — it carries its own
+// bounded context instead. Concurrent joins racing here are safe: the partial
+// unique index on recording_sessions collapses them to one ErrAlreadyActive.
+func (s *Server) autoStartRecording(roomID, meetingID uuid.UUID, slug string) {
+	ctx, cancel := context.WithTimeout(context.Background(), autoRecordStartTimeout)
+	defer cancel()
+
+	rec, err := s.recording.Start(ctx, roomID, meetingID, slug, "auto")
 	switch {
 	case err == nil:
-		s.log.Info("auto-started recording", "room", rm.Slug, "recordingSession", rec.ID)
+		s.log.Info("auto-started recording", "room", slug, "recordingSession", rec.ID)
 	case errors.Is(err, recording.ErrAlreadyActive):
 		// A later participant joined an already-recording room — expected.
 	default:
-		s.log.Error("auto-start recording on join", "err", err, "room", rm.Slug)
+		s.log.Error("auto-start recording on join", "err", err, "room", slug)
 	}
 }
 

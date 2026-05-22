@@ -8,7 +8,9 @@
 #                   `livekit` CapRover proxy app for TLS). Media is muxed onto
 #                   a single UDP port (7882) plus a TCP fallback (7881), both
 #                   published on the host.
-#   egress          Recording worker (headless Chrome + GStreamer).
+#   egress          Recording worker (headless Chrome + GStreamer). Runs one
+#                   composite render per replica; scale the replica count to
+#                   the number of simultaneous recordings — see SCALING.md.
 #
 # Redis is reused from CapRover (the `redis` one-click app). Both services join
 # CapRover's overlay network, so they resolve srv-captain--redis and the
@@ -54,14 +56,34 @@ services:
         aliases:
           - livekit-server
 
+  # Recording worker. A room-composite recording is a headless-Chrome render
+  # and is CPU-bound (~3-4 cores for 720p). Each replica is capped at 4 CPU,
+  # and the egress CPU-cost model (room_composite_cpu_cost: 3) then admits
+  # exactly ONE composite job per replica — a replica never oversubscribes its
+  # cores, so recording quality stays stable under load.
+  #
+  # Recording capacity == replica count. Size it to peak simultaneous
+  # recordings (EGRESS_REPLICAS, default 10). The host must have enough cores:
+  # roughly 4 vCPU per replica plus headroom for the SFU/DB/API — see
+  # SCALING.md. To change capacity:
+  #     EGRESS_REPLICAS=<n> docker compose up -d --scale egress=<n> egress
   egress:
-    image: livekit/egress:${EGRESS_VERSION:-latest}
+    image: livekit/egress:${EGRESS_VERSION:-v1.12.0}
     restart: unless-stopped
     depends_on:
       - livekit-server
     cap_add:
       - SYS_ADMIN            # headless-Chrome sandbox (LiveKit egress >= v1.7.6)
     shm_size: 1gb            # Chrome needs a large /dev/shm for composite renders
+    deploy:
+      replicas: ${EGRESS_REPLICAS:-10}
+      resources:
+        limits:
+          cpus: "4.0"        # one composite render fits in 4 cores
+          memory: 4g
+        reservations:
+          cpus: "3.0"
+          memory: 2g
     environment:
       # egress reads its full config from the EGRESS_CONFIG_BODY env var.
       # S3 output is NOT set here — the conference backend supplies the storage
@@ -74,6 +96,9 @@ services:
         api_secret: ${LIVEKIT_API_SECRET}
         ws_url: ws://livekit-server:7880
         insecure: true
+        # Pin the composite cost so each 4-CPU replica admits exactly one job.
+        cpu_cost:
+          room_composite_cpu_cost: 3
         logging:
           level: info
     networks:

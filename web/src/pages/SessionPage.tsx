@@ -166,6 +166,7 @@ export function SessionPage() {
               transcript={detail.transcript}
               transcribing={transcribing}
               onTranscribe={transcribe}
+              meetingName={detail.session.name || 'Расшифровка'}
             />
           </TabsContent>
           <TabsContent value="chat">

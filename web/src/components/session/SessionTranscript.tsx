@@ -1,5 +1,7 @@
+import { Download } from 'lucide-react'
 import type { Transcript } from '@/lib/types'
 import { formatClock } from '@/lib/utils'
+import { downloadTranscriptCsv } from '@/lib/transcript-csv'
 import { TRANSCRIPT_STATUS_LABELS } from '@/lib/labels'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -19,13 +21,21 @@ interface Props {
   transcript?: Transcript
   transcribing: boolean
   onTranscribe: () => void
+  /** Meeting name, used to name the downloaded CSV file. */
+  meetingName: string
 }
 
 /** SessionTranscript renders a meeting's speaker-attributed, time-aligned
- *  transcript and offers to (re-)run transcription. */
-export function SessionTranscript({ transcript, transcribing, onTranscribe }: Props) {
+ *  transcript and offers to (re-)run transcription or export it as CSV. */
+export function SessionTranscript({
+  transcript,
+  transcribing,
+  onTranscribe,
+  meetingName,
+}: Props) {
   const processing =
     transcript?.status === 'pending' || transcript?.status === 'processing'
+  const hasSegments = (transcript?.segments.length ?? 0) > 0
 
   return (
     <div className="flex flex-col gap-4">
@@ -43,10 +53,22 @@ export function SessionTranscript({ transcript, transcribing, onTranscribe }: Pr
             <span className="text-xs text-muted-foreground">{transcript.model}</span>
           ) : null}
         </div>
-        <Button size="sm" variant="outline" disabled={transcribing} onClick={onTranscribe}>
-          {transcribing ? <Spinner /> : null}
-          {transcript ? 'Расшифровать заново' : 'Расшифровать'}
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          {transcript && hasSegments ? (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => downloadTranscriptCsv(transcript, meetingName)}
+            >
+              <Download className="h-4 w-4" />
+              Скачать CSV
+            </Button>
+          ) : null}
+          <Button size="sm" variant="outline" disabled={transcribing} onClick={onTranscribe}>
+            {transcribing ? <Spinner /> : null}
+            {transcript ? 'Расшифровать заново' : 'Расшифровать'}
+          </Button>
+        </div>
       </div>
 
       {transcript?.error ? (

@@ -8,10 +8,12 @@ info:
 
     Защищённые методы требуют заголовок `Authorization: Bearer <токен>`.
     Токен — это сессионный JWT (12 ч, выдают `/auth/register` и
-    `/auth/login`) или API-токен с префиксом `cft_` (создаёт админ в
-    `POST /admin/api-tokens`, секрет показывается один раз). Оба токена
-    несут компанию и роль; методы только для админа отклоняют роль
-    `member` с кодом `403`.
+    `/auth/login`) или API-токен с префиксом `cft_` (любой пользователь
+    создаёт свой в `POST /admin/api-tokens`, секрет показывается один раз).
+    Оба токена действуют от имени пользователя и наследуют его роль и доступ
+    к комнатам; методы только для админа отклоняют роль `member` с кодом
+    `403`. Приватная комната недоступна тем, кого в неё не добавили (включая
+    других админов) — она отвечает `404`, как несуществующая.
 servers:
   - url: /api/v1
     description: Корень API с версией (текущий хост)
@@ -339,22 +341,24 @@ paths:
     get:
       tags: [API tokens]
       summary: Список API-токенов
-      description: Только админ. Секреты не возвращаются.
+      description: Собственные токены вызывающего пользователя. Секреты не возвращаются.
       responses:
         '200':
-          description: API-токены компании, новые сверху.
+          description: Токены пользователя, новые сверху.
           content:
             application/json:
               schema:
                 type: array
                 items:
                   $ref: '#/components/schemas/ApiToken'
-        '403':
-          $ref: '#/components/responses/Forbidden'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
     post:
       tags: [API tokens]
       summary: Создать API-токен
-      description: Только админ. Секрет возвращается один раз и не восстанавливается.
+      description: >
+        Токен принадлежит вызывающему пользователю, действует от его имени и
+        наследует его роль. Секрет возвращается один раз и не восстанавливается.
       requestBody:
         required: true
         content:
@@ -370,14 +374,14 @@ paths:
                 $ref: '#/components/schemas/MintedToken'
         '400':
           $ref: '#/components/responses/BadRequest'
-        '403':
-          $ref: '#/components/responses/Forbidden'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
 
   /admin/api-tokens/{id}:
     delete:
       tags: [API tokens]
       summary: Отозвать API-токен
-      description: Только админ. Отзыв необратим и идемпотентен.
+      description: Можно отозвать только собственный токен. Отзыв необратим и идемпотентен.
       parameters:
         - $ref: '#/components/parameters/Id'
       responses:
@@ -387,8 +391,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApiToken'
-        '403':
-          $ref: '#/components/responses/Forbidden'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '404':
           $ref: '#/components/responses/NotFound'
 
@@ -1052,7 +1056,7 @@ components:
 
     Room:
       type: object
-      required: [id, slug, name, description, status, maxParticipants, createdAt, updatedAt]
+      required: [id, slug, name, description, status, password, waitingRoom, privateSessions, maxParticipants, createdAt, updatedAt]
       properties:
         id:
           type: string
@@ -1067,12 +1071,37 @@ components:
         status:
           type: string
           enum: [active, archived]
+        password:
+          type: string
+          description: >
+            Пароль входа в открытом виде (пустая строка — без пароля).
+            Возвращается только на админских эндпоинтах, не на публичных.
+        waitingRoom:
+          type: boolean
+          description: >
+            Зал ожидания. Жёстко связан с password — оба включены или оба
+            выключены.
+        privateSessions:
+          type: boolean
+          description: >
+            Приватность сессий. Если включена, комната и её история сессий
+            доступны только владельцу (ownerId) и пользователям из memberIds —
+            даже другому админу комната не видна.
         companyId:
           type: string
           format: uuid
         ownerId:
           type: string
           format: uuid
+          description: Пользователь, создавший комнату.
+        memberIds:
+          type: array
+          description: >
+            Список доступа к приватной комнате. Заполняется только при чтении
+            одной комнаты, не в списке комнат.
+          items:
+            type: string
+            format: uuid
         scheduledAt:
           type: string
           format: date-time
@@ -1087,7 +1116,7 @@ components:
 
     PublicRoom:
       type: object
-      required: [slug, name, description]
+      required: [slug, name, description, requiresPassword, waitingRoom]
       properties:
         slug:
           type: string
@@ -1095,6 +1124,11 @@ components:
           type: string
         description:
           type: string
+        requiresPassword:
+          type: boolean
+          description: Нужен ли пароль на экране перед входом; сам пароль не передаётся.
+        waitingRoom:
+          type: boolean
 
     JoinResponse:
       type: object
@@ -1146,7 +1180,7 @@ components:
     ApiToken:
       type: object
       description: Метаданные API-токена; секрет не включается.
-      required: [id, companyId, name, prefix, role, createdAt]
+      required: [id, companyId, userId, name, prefix, role, createdAt]
       properties:
         id:
           type: string
@@ -1154,10 +1188,10 @@ components:
         companyId:
           type: string
           format: uuid
-        createdBy:
+        userId:
           type: string
           format: uuid
-          description: Кто создал токен; отсутствует, если пользователь удалён.
+          description: Пользователь, которому принадлежит токен и от чьего имени он действует.
         name:
           type: string
         prefix:
@@ -1539,10 +1573,6 @@ components:
           type: string
           description: Название токена.
           maxLength: 120
-        role:
-          allOf:
-            - $ref: '#/components/schemas/Role'
-          description: Роль токена; по умолчанию admin.
         expiresInDays:
           type: integer
           description: Через сколько дней истекает; 0 или пусто — бессрочно.
@@ -1557,6 +1587,22 @@ components:
           type: string
         description:
           type: string
+        password:
+          type: string
+          description: Пароль входа. Если задан, waitingRoom тоже должен быть true.
+          maxLength: 100
+        waitingRoom:
+          type: boolean
+          description: Зал ожидания. Требует непустой password.
+        privateSessions:
+          type: boolean
+          description: Включить приватность сессий комнаты.
+        memberIds:
+          type: array
+          description: Пользователи, которым открыт доступ к приватной комнате.
+          items:
+            type: string
+            format: uuid
         scheduledAt:
           type: string
           format: date-time
@@ -1568,10 +1614,32 @@ components:
       type: object
       description: Частичное изменение; пропущенные поля не меняются.
       properties:
+        slug:
+          type: string
         name:
           type: string
         description:
           type: string
+        password:
+          type: string
+          description: >
+            Пароль входа. password и waitingRoom жёстко связаны — итоговое
+            состояние должно иметь оба включёнными или оба выключенными.
+          maxLength: 100
+        waitingRoom:
+          type: boolean
+          description: Зал ожидания; должен согласовываться с password.
+        privateSessions:
+          type: boolean
+          description: Приватность сессий комнаты.
+        memberIds:
+          type: array
+          description: >
+            Заменяет список доступа к приватной комнате целиком (пустой
+            массив очищает его).
+          items:
+            type: string
+            format: uuid
         scheduledAt:
           type: string
           format: date-time

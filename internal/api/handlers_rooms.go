@@ -3,13 +3,17 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/botassist/conference/internal/rooms"
+	"github.com/google/uuid"
 )
 
-// handleListRooms returns every room in the caller's company.
+// handleListRooms returns every room in the caller's company that the caller
+// may reach — a private room is hidden from everyone but its owner and members.
 func (s *Server) handleListRooms(w http.ResponseWriter, r *http.Request) {
-	list, err := s.rooms.List(r.Context(), s.identityOf(r).CompanyID)
+	id := s.identityOf(r)
+	list, err := s.rooms.List(r.Context(), id.CompanyID, id.UserID)
 	if err != nil {
 		s.log.Error("list rooms", "err", err)
 		writeError(w, http.StatusInternalServerError, "could not list rooms")
@@ -28,11 +32,18 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := s.identityOf(r)
+	if !s.ensureMembersInCompany(w, r, id.CompanyID, req.MemberIDs) {
+		return
+	}
 	room, err := s.rooms.Create(r.Context(), rooms.CreateInput{
 		CompanyID:       id.CompanyID,
 		OwnerID:         id.UserID,
 		Name:            req.Name,
 		Description:     req.Description,
+		Password:        req.Password,
+		WaitingRoom:     req.WaitingRoom,
+		PrivateSessions: req.PrivateSessions,
+		MemberIDs:       req.MemberIDs,
 		ScheduledAt:     req.ScheduledAt,
 		MaxParticipants: req.MaxParticipants,
 	})
@@ -48,13 +59,15 @@ func (s *Server) handleCreateRoom(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, room)
 }
 
-// handleGetRoom returns a single room by id (within the caller's company).
+// handleGetRoom returns a single room by id (within the caller's company, and
+// only if the caller may reach it).
 func (s *Server) handleGetRoom(w http.ResponseWriter, r *http.Request) {
-	id, ok := uuidParam(w, r, "id")
+	roomID, ok := uuidParam(w, r, "id")
 	if !ok {
 		return
 	}
-	room, err := s.rooms.GetByID(r.Context(), s.identityOf(r).CompanyID, id)
+	id := s.identityOf(r)
+	room, err := s.rooms.GetByID(r.Context(), id.CompanyID, id.UserID, roomID)
 	if errors.Is(err, rooms.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "room not found")
 		return
@@ -67,11 +80,12 @@ func (s *Server) handleGetRoom(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, room)
 }
 
-// handleUpdateRoom applies a partial room update (within the caller's company).
-// Changing the slug is rejected with 409 while a meeting is live, because the
-// slug doubles as the LiveKit room name of any in-progress session.
+// handleUpdateRoom applies a partial room update (within the caller's company,
+// and only if the caller may reach the room). Changing the slug is rejected
+// with 409 while a meeting is live, because the slug doubles as the LiveKit
+// room name of any in-progress session.
 func (s *Server) handleUpdateRoom(w http.ResponseWriter, r *http.Request) {
-	id, ok := uuidParam(w, r, "id")
+	roomID, ok := uuidParam(w, r, "id")
 	if !ok {
 		return
 	}
@@ -80,22 +94,43 @@ func (s *Server) handleUpdateRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	companyID := s.identityOf(r).CompanyID
-	current, err := s.rooms.GetByID(r.Context(), companyID, id)
+	id := s.identityOf(r)
+	current, err := s.rooms.GetByID(r.Context(), id.CompanyID, id.UserID, roomID)
 	if errors.Is(err, rooms.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "room not found")
 		return
 	}
 	if err != nil {
-		s.log.Error("get room", "err", err, "room", id)
+		s.log.Error("get room", "err", err, "room", roomID)
 		writeError(w, http.StatusInternalServerError, "could not load room")
 		return
 	}
 
+	// Password and waiting room are coupled: validate the effective post-update
+	// pair, computed from the current room and the partial request.
+	if req.Password != nil || req.WaitingRoom != nil {
+		password := current.Password
+		if req.Password != nil {
+			password = strings.TrimSpace(*req.Password)
+		}
+		waitingRoom := current.WaitingRoom
+		if req.WaitingRoom != nil {
+			waitingRoom = *req.WaitingRoom
+		}
+		if err := rooms.ValidatePasswordLobby(password, waitingRoom); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
+	if req.MemberIDs != nil && !s.ensureMembersInCompany(w, r, id.CompanyID, *req.MemberIDs) {
+		return
+	}
+
 	if req.Slug != nil && *req.Slug != current.Slug {
-		live, err := s.sessions.HasLiveByRoom(r.Context(), id)
+		live, err := s.sessions.HasLiveByRoom(r.Context(), roomID)
 		if err != nil {
-			s.log.Error("check live session", "err", err, "room", id)
+			s.log.Error("check live session", "err", err, "room", roomID)
 			writeError(w, http.StatusInternalServerError, "could not update room")
 			return
 		}
@@ -106,12 +141,14 @@ func (s *Server) handleUpdateRoom(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	room, err := s.rooms.Update(r.Context(), companyID, id, rooms.UpdateInput{
+	room, err := s.rooms.Update(r.Context(), id.CompanyID, id.UserID, roomID, rooms.UpdateInput{
 		Slug:            req.Slug,
 		Name:            req.Name,
 		Description:     req.Description,
 		Password:        req.Password,
 		WaitingRoom:     req.WaitingRoom,
+		PrivateSessions: req.PrivateSessions,
+		MemberIDs:       req.MemberIDs,
 		ScheduledAt:     req.ScheduledAt,
 		MaxParticipants: req.MaxParticipants,
 	})
@@ -131,13 +168,15 @@ func (s *Server) handleUpdateRoom(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, room)
 }
 
-// handleArchiveRoom soft-deletes a room (within the caller's company).
+// handleArchiveRoom soft-deletes a room (within the caller's company, and only
+// if the caller may reach it).
 func (s *Server) handleArchiveRoom(w http.ResponseWriter, r *http.Request) {
-	id, ok := uuidParam(w, r, "id")
+	roomID, ok := uuidParam(w, r, "id")
 	if !ok {
 		return
 	}
-	room, err := s.rooms.Archive(r.Context(), s.identityOf(r).CompanyID, id)
+	id := s.identityOf(r)
+	room, err := s.rooms.Archive(r.Context(), id.CompanyID, id.UserID, roomID)
 	if errors.Is(err, rooms.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "room not found")
 		return
@@ -151,13 +190,14 @@ func (s *Server) handleArchiveRoom(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleReactivateRoom restores an archived room to active, making it joinable
-// again (within the caller's company).
+// again (within the caller's company, and only if the caller may reach it).
 func (s *Server) handleReactivateRoom(w http.ResponseWriter, r *http.Request) {
-	id, ok := uuidParam(w, r, "id")
+	roomID, ok := uuidParam(w, r, "id")
 	if !ok {
 		return
 	}
-	room, err := s.rooms.Reactivate(r.Context(), s.identityOf(r).CompanyID, id)
+	id := s.identityOf(r)
+	room, err := s.rooms.Reactivate(r.Context(), id.CompanyID, id.UserID, roomID)
 	if errors.Is(err, rooms.ErrNotFound) {
 		writeError(w, http.StatusNotFound, "room not found")
 		return
@@ -168,4 +208,24 @@ func (s *Server) handleReactivateRoom(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, room)
+}
+
+// ensureMembersInCompany verifies a private room's access list references only
+// users of the caller's company, writing the error response and returning false
+// when it does not.
+func (s *Server) ensureMembersInCompany(w http.ResponseWriter, r *http.Request, companyID uuid.UUID, memberIDs []uuid.UUID) bool {
+	if len(memberIDs) == 0 {
+		return true
+	}
+	ok, err := s.users.AllInCompany(r.Context(), companyID, memberIDs)
+	if err != nil {
+		s.log.Error("validate room members", "err", err)
+		writeError(w, http.StatusInternalServerError, "could not validate the room access list")
+		return false
+	}
+	if !ok {
+		writeError(w, http.StatusBadRequest, "the access list must reference users in your company")
+		return false
+	}
+	return true
 }

@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const tokenColumns = `id, company_id, created_by, name, token_prefix, role,
+const tokenColumns = `id, company_id, user_id, name, token_prefix, role,
 	last_used_at, expires_at, revoked_at, created_at`
 
 // Repository is the PostgreSQL-backed store for API tokens.
@@ -26,10 +26,10 @@ func NewRepository(pool *pgxpool.Pool) *Repository { return &Repository{pool: po
 func (r *Repository) Insert(ctx context.Context, t Token, hash string) (Token, error) {
 	row := r.pool.QueryRow(ctx, `
 		INSERT INTO api_tokens
-			(company_id, created_by, name, token_hash, token_prefix, role, expires_at)
+			(company_id, user_id, name, token_hash, token_prefix, role, expires_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		RETURNING `+tokenColumns,
-		t.CompanyID, nullUUID(t.CreatedBy), t.Name, hash, t.Prefix, t.Role, t.ExpiresAt)
+		t.CompanyID, t.UserID, t.Name, hash, t.Prefix, t.Role, t.ExpiresAt)
 	token, err := scanToken(row)
 	if err != nil {
 		return Token{}, fmt.Errorf("insert api token: %w", err)
@@ -49,11 +49,11 @@ func (r *Repository) ActiveByHash(ctx context.Context, hash string) (Token, erro
 	return scanTokenOrNotFound(row)
 }
 
-// ListByCompany returns a company's tokens, newest first.
-func (r *Repository) ListByCompany(ctx context.Context, companyID uuid.UUID) ([]Token, error) {
+// ListByUser returns a user's own tokens, newest first.
+func (r *Repository) ListByUser(ctx context.Context, userID uuid.UUID) ([]Token, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT `+tokenColumns+` FROM api_tokens
-		WHERE company_id = $1 ORDER BY created_at DESC`, companyID)
+		WHERE user_id = $1 ORDER BY created_at DESC`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("query api tokens: %w", err)
 	}
@@ -84,24 +84,15 @@ func (r *Repository) TouchLastUsed(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
-// Revoke marks a token revoked, scoped to one company. An already-revoked token
-// keeps its original revoked_at.
-func (r *Repository) Revoke(ctx context.Context, companyID, id uuid.UUID) (Token, error) {
+// Revoke marks a token revoked, scoped to its owning user. An already-revoked
+// token keeps its original revoked_at.
+func (r *Repository) Revoke(ctx context.Context, userID, id uuid.UUID) (Token, error) {
 	row := r.pool.QueryRow(ctx, `
 		UPDATE api_tokens
 		SET revoked_at = COALESCE(revoked_at, now())
-		WHERE id = $1 AND company_id = $2
-		RETURNING `+tokenColumns, id, companyID)
+		WHERE id = $1 AND user_id = $2
+		RETURNING `+tokenColumns, id, userID)
 	return scanTokenOrNotFound(row)
-}
-
-// nullUUID converts an optional UUID into a pgx-friendly nullable value, so a
-// nil pointer is stored as SQL NULL rather than the zero UUID.
-func nullUUID(id *uuid.UUID) uuid.NullUUID {
-	if id == nil {
-		return uuid.NullUUID{}
-	}
-	return uuid.NullUUID{UUID: *id, Valid: true}
 }
 
 type scanner interface {
@@ -110,15 +101,10 @@ type scanner interface {
 
 func scanToken(row scanner) (Token, error) {
 	var t Token
-	var createdBy uuid.NullUUID
-	err := row.Scan(&t.ID, &t.CompanyID, &createdBy, &t.Name, &t.Prefix,
+	err := row.Scan(&t.ID, &t.CompanyID, &t.UserID, &t.Name, &t.Prefix,
 		&t.Role, &t.LastUsedAt, &t.ExpiresAt, &t.RevokedAt, &t.CreatedAt)
 	if err != nil {
 		return Token{}, err
-	}
-	if createdBy.Valid {
-		id := createdBy.UUID
-		t.CreatedBy = &id
 	}
 	return t, nil
 }

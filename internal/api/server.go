@@ -164,18 +164,19 @@ func (s *Server) Handler() http.Handler {
 			// Company & team: everyone can read; only admins can mutate.
 			r.Get("/company", s.handleGetCompany)
 			r.Get("/users", s.handleListUsers)
+
+			// API tokens — long-lived programmatic credentials. Each token
+			// belongs to and acts as one user, so every user manages their own.
+			r.Get("/api-tokens", s.handleListAPITokens)
+			r.Post("/api-tokens", s.handleCreateAPIToken)
+			r.Delete("/api-tokens/{id}", s.handleRevokeAPIToken)
+
 			r.Group(func(r chi.Router) {
 				r.Use(s.requireRole(users.RoleAdmin))
 				r.Patch("/company", s.handleUpdateCompany)
 				r.Post("/users", s.handleCreateUser)
 				r.Patch("/users/{id}", s.handleUpdateUser)
 				r.Delete("/users/{id}", s.handleDeleteUser)
-
-				// API tokens — long-lived programmatic credentials. Listing
-				// shows usage metadata, so it too is admin-only.
-				r.Get("/api-tokens", s.handleListAPITokens)
-				r.Post("/api-tokens", s.handleCreateAPIToken)
-				r.Delete("/api-tokens/{id}", s.handleRevokeAPIToken)
 			})
 
 			r.Get("/rooms", s.handleListRooms)

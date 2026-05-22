@@ -130,6 +130,12 @@ func (s *Service) ListByCompany(ctx context.Context, companyID uuid.UUID) ([]Use
 	return s.repo.ListByCompany(ctx, companyID)
 }
 
+// AllInCompany reports whether every id in userIDs belongs to the company — the
+// guard for a private room's access list.
+func (s *Service) AllInCompany(ctx context.Context, companyID uuid.UUID, userIDs []uuid.UUID) (bool, error) {
+	return s.repo.AllInCompany(ctx, companyID, userIDs)
+}
+
 // Update applies a partial update to a user in the caller's company. It
 // validates the supplied fields and refuses to demote the company's last
 // admin, which would leave the company unmanageable.

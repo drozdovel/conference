@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Check, Copy, Shield, User as UserIcon } from 'lucide-react'
+import { Check, Copy } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
-import type { ApiToken, UserRole } from '@/lib/types'
+import type { ApiToken } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import {
@@ -23,11 +23,6 @@ interface Props {
   onCreated: (token: ApiToken) => void
 }
 
-const ROLE_OPTIONS: { value: UserRole; title: string; hint: string; icon: typeof Shield }[] = [
-  { value: 'admin', title: 'Администратор', hint: 'Полное управление компанией', icon: Shield },
-  { value: 'member', title: 'Участник', hint: 'Только комнаты и сессии', icon: UserIcon },
-]
-
 const EXPIRY_OPTIONS: { value: number; label: string }[] = [
   { value: 0, label: 'Никогда' },
   { value: 30, label: '30 дней' },
@@ -35,11 +30,11 @@ const EXPIRY_OPTIONS: { value: number; label: string }[] = [
   { value: 365, label: '1 год' },
 ]
 
-/** CreateTokenDialog mints a long-lived API token. The plaintext secret is
- *  shown exactly once, right after creation — it can never be retrieved again. */
+/** CreateTokenDialog mints a long-lived API token. The token acts as the
+ *  signed-in user and inherits their role. The plaintext secret is shown
+ *  exactly once, right after creation — it can never be retrieved again. */
 export function CreateTokenDialog({ open, onOpenChange, onCreated }: Props) {
   const [name, setName] = useState('')
-  const [role, setRole] = useState<UserRole>('admin')
   const [expiresInDays, setExpiresInDays] = useState(0)
   const [busy, setBusy] = useState(false)
   const [secret, setSecret] = useState<string | null>(null)
@@ -51,7 +46,6 @@ export function CreateTokenDialog({ open, onOpenChange, onCreated }: Props) {
   useEffect(() => {
     if (!open) return
     setName('')
-    setRole('admin')
     setExpiresInDays(0)
     setSecret(null)
     setCopied(false)
@@ -64,7 +58,7 @@ export function CreateTokenDialog({ open, onOpenChange, onCreated }: Props) {
     if (busy || !ready) return
     setBusy(true)
     try {
-      const minted = await api.createApiToken({ name: name.trim(), role, expiresInDays })
+      const minted = await api.createApiToken({ name: name.trim(), expiresInDays })
       onCreated(minted.token)
       setSecret(minted.secret)
       toast.success('API-токен создан')
@@ -127,8 +121,8 @@ export function CreateTokenDialog({ open, onOpenChange, onCreated }: Props) {
             <DialogHeader>
               <DialogTitle>Создать API-токен</DialogTitle>
               <DialogDescription>
-                Долгоживущие учётные данные для Claude Code и MCP-сервера. Токен действует с
-                выбранной вами ролью.
+                Долгоживущие учётные данные для Claude Code и MCP-сервера. Токен действует
+                от вашего имени и с вашей ролью.
               </DialogDescription>
             </DialogHeader>
             <form className="flex flex-col gap-4" onSubmit={onSubmit}>
@@ -142,38 +136,6 @@ export function CreateTokenDialog({ open, onOpenChange, onCreated }: Props) {
                   placeholder="Claude Code — ноутбук"
                   maxLength={120}
                 />
-              </div>
-
-              <div className="flex flex-col gap-2">
-                <Label>Роль</Label>
-                <div className="grid grid-cols-2 gap-3">
-                  {ROLE_OPTIONS.map((opt) => {
-                    const Icon = opt.icon
-                    const selected = role === opt.value
-                    return (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        onClick={() => setRole(opt.value)}
-                        className={cn(
-                          'flex flex-col gap-1 rounded-lg border p-3 text-left transition-colors',
-                          selected
-                            ? 'border-primary bg-primary/10'
-                            : 'border-border hover:border-muted-foreground/40',
-                        )}
-                      >
-                        <Icon
-                          className={cn(
-                            'h-4 w-4',
-                            selected ? 'text-primary' : 'text-muted-foreground',
-                          )}
-                        />
-                        <span className="text-sm font-medium">{opt.title}</span>
-                        <span className="text-xs text-muted-foreground">{opt.hint}</span>
-                      </button>
-                    )
-                  })}
-                </div>
               </div>
 
               <div className="flex flex-col gap-2">

@@ -146,8 +146,9 @@ func (s *Service) ListLiveStartedBefore(ctx context.Context, before time.Time) (
 }
 
 // ListByCompany returns a page of a company's meeting sessions matching the
-// filter. Limit and Offset are clamped to a sane range before the query runs.
-func (s *Service) ListByCompany(ctx context.Context, companyID uuid.UUID, f Filter) (Page, error) {
+// filter, excluding sessions of private rooms the user cannot reach. Limit and
+// Offset are clamped to a sane range before the query runs.
+func (s *Service) ListByCompany(ctx context.Context, companyID, userID uuid.UUID, f Filter) (Page, error) {
 	limit := f.Limit
 	if limit <= 0 {
 		limit = defaultSessionLimit
@@ -170,7 +171,7 @@ func (s *Service) ListByCompany(ctx context.Context, companyID uuid.UUID, f Filt
 		Limit:         limit,
 		Offset:        offset,
 	}
-	items, total, err := s.repo.ListByCompany(ctx, companyID, query)
+	items, total, err := s.repo.ListByCompany(ctx, companyID, userID, query)
 	if err != nil {
 		return Page{}, err
 	}

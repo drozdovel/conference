@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
-import type { Room } from '@/lib/types'
+import { useAccount } from '@/lib/session'
+import type { Room, User } from '@/lib/types'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -13,10 +14,23 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  RoomAccessFields,
+  roomAccessInvalid,
+  type RoomAccess,
+} from '@/components/admin/RoomAccessFields'
 
 const DEFAULT_MAX = 25
+
+const EMPTY_ACCESS: RoomAccess = {
+  password: '',
+  waitingRoom: false,
+  privateSessions: false,
+  memberIds: [],
+}
 
 interface Props {
   open: boolean
@@ -25,30 +39,46 @@ interface Props {
 }
 
 export function CreateRoomDialog({ open, onOpenChange, onCreated }: Props) {
+  const { account } = useAccount()
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
   const [maxParticipants, setMaxParticipants] = useState(DEFAULT_MAX)
+  const [access, setAccess] = useState<RoomAccess>(EMPTY_ACCESS)
+  const [users, setUsers] = useState<User[]>([])
   const [busy, setBusy] = useState(false)
 
-  function reset() {
+  // Reset to a clean slate and load the company roster each time the dialog
+  // opens, so the private-session selector is ready if the user needs it.
+  useEffect(() => {
+    if (!open) return
     setName('')
     setDescription('')
     setMaxParticipants(DEFAULT_MAX)
-  }
+    setAccess(EMPTY_ACCESS)
+    api
+      .listUsers()
+      .then(setUsers)
+      .catch(() => setUsers([]))
+  }, [open])
+
+  const accessInvalid = roomAccessInvalid(access)
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!name.trim() || busy) return
+    if (!name.trim() || busy || accessInvalid) return
     setBusy(true)
     try {
       const room = await api.createRoom({
         name: name.trim(),
         description: description.trim(),
+        password: access.password,
+        waitingRoom: access.waitingRoom,
+        privateSessions: access.privateSessions,
+        memberIds: access.memberIds,
         maxParticipants,
       })
       toast.success(`Комната «${room.name}» создана`)
       onCreated(room)
-      reset()
       onOpenChange(false)
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Не удалось создать комнату')
@@ -64,7 +94,7 @@ export function CreateRoomDialog({ open, onOpenChange, onCreated }: Props) {
         if (!busy) onOpenChange(next)
       }}
     >
-      <DialogContent>
+      <DialogContent className="max-h-[85vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Новая комната</DialogTitle>
           <DialogDescription>
@@ -108,11 +138,20 @@ export function CreateRoomDialog({ open, onOpenChange, onCreated }: Props) {
             />
           </div>
 
+          <Separator />
+
+          <RoomAccessFields
+            value={access}
+            onChange={setAccess}
+            users={users}
+            ownerId={account.user.id}
+          />
+
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
               Отмена
             </Button>
-            <Button type="submit" disabled={busy || !name.trim()}>
+            <Button type="submit" disabled={busy || !name.trim() || accessInvalid}>
               {busy ? <Spinner /> : null}
               Создать комнату
             </Button>

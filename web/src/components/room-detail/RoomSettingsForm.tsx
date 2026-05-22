@@ -1,8 +1,8 @@
 import { useState } from 'react'
-import { ChevronDown, Copy, Eye, EyeOff, RotateCcw, Save, Trash2 } from 'lucide-react'
+import { ChevronDown, RotateCcw, Save, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api, ApiError } from '@/lib/api'
-import type { Room } from '@/lib/types'
+import type { Room, User } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -10,43 +10,68 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/ui/spinner'
-import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import {
+  RoomAccessFields,
+  roomAccessInvalid,
+  type RoomAccess,
+} from '@/components/admin/RoomAccessFields'
 
 interface Props {
   room: Room
+  /** users is the company roster, for the private-session access list. */
+  users: User[]
   onUpdated: (room: Room) => void
   onArchived: (room: Room) => void
 }
 
-/** RoomSettingsForm edits a room's name, link slug, password, waiting room and
- *  capacity, and archives or reactivates it. It is collapsed by default so the
- *  room page leads with its waiting room and meeting history. */
-export function RoomSettingsForm({ room, onUpdated, onArchived }: Props) {
+/** roomAccessOf reads a room's join and privacy settings into the editable
+ *  shape used by RoomAccessFields. */
+function roomAccessOf(room: Room): RoomAccess {
+  return {
+    password: room.password,
+    waitingRoom: room.waitingRoom,
+    privateSessions: room.privateSessions,
+    memberIds: room.memberIds ?? [],
+  }
+}
+
+/** sameIds compares two id lists as sets — order does not matter. */
+function sameIds(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false
+  const set = new Set(a)
+  return b.every((id) => set.has(id))
+}
+
+/** RoomSettingsForm edits a room's name, link slug, capacity, password, waiting
+ *  room and session privacy, and archives or reactivates it. It is collapsed by
+ *  default so the room page leads with its waiting room and meeting history. */
+export function RoomSettingsForm({ room, users, onUpdated, onArchived }: Props) {
   const [expanded, setExpanded] = useState(false)
   const [name, setName] = useState(room.name)
   const [description, setDescription] = useState(room.description)
   const [slug, setSlug] = useState(room.slug)
-  const [password, setPassword] = useState(room.password)
-  const [waitingRoom, setWaitingRoom] = useState(room.waitingRoom)
+  const [access, setAccess] = useState<RoomAccess>(roomAccessOf(room))
   const [maxParticipants, setMaxParticipants] = useState(room.maxParticipants)
-  const [showPassword, setShowPassword] = useState(false)
   const [slugError, setSlugError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [archiving, setArchiving] = useState(false)
 
   const archived = room.status === 'archived'
+  const accessInvalid = roomAccessInvalid(access)
   const dirty =
     name !== room.name ||
     description !== room.description ||
     slug !== room.slug ||
-    password !== room.password ||
-    waitingRoom !== room.waitingRoom ||
+    access.password !== room.password ||
+    access.waitingRoom !== room.waitingRoom ||
+    access.privateSessions !== room.privateSessions ||
+    !sameIds(access.memberIds, room.memberIds ?? []) ||
     maxParticipants !== room.maxParticipants
 
   async function save(e: React.FormEvent) {
     e.preventDefault()
-    if (busy || !dirty || !name.trim()) return
+    if (busy || !dirty || !name.trim() || accessInvalid) return
     setBusy(true)
     setSlugError(null)
     try {
@@ -54,31 +79,23 @@ export function RoomSettingsForm({ room, onUpdated, onArchived }: Props) {
         name: name.trim(),
         description: description.trim(),
         slug: slug.trim(),
-        password,
-        waitingRoom,
+        password: access.password,
+        waitingRoom: access.waitingRoom,
+        privateSessions: access.privateSessions,
+        memberIds: access.memberIds,
         maxParticipants,
       })
       onUpdated(updated)
       setSlug(updated.slug)
+      setAccess(roomAccessOf(updated))
       toast.success('Настройки комнаты сохранены')
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
-        setSlugError(err.message)
-      } else if (err instanceof ApiError && err.status === 400) {
+      if (err instanceof ApiError && (err.status === 409 || err.status === 400)) {
         setSlugError(err.message)
       }
       toast.error(err instanceof Error ? err.message : 'Не удалось сохранить комнату')
     } finally {
       setBusy(false)
-    }
-  }
-
-  async function copyPassword() {
-    try {
-      await navigator.clipboard.writeText(password)
-      toast.success('Пароль скопирован')
-    } catch {
-      toast.message('Пароль комнаты', { description: password })
     }
   }
 
@@ -178,53 +195,6 @@ export function RoomSettingsForm({ room, onUpdated, onArchived }: Props) {
             </div>
 
             <div className="flex flex-col gap-2">
-              <Label htmlFor="room-password">Пароль</Label>
-              <div className="flex items-center gap-1.5">
-                <Input
-                  id="room-password"
-                  type={showPassword ? 'text' : 'password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Без пароля — войти сможет любой по ссылке"
-                  maxLength={100}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  onClick={() => setShowPassword((v) => !v)}
-                  title={showPassword ? 'Скрыть пароль' : 'Показать пароль'}
-                >
-                  {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="icon"
-                  onClick={copyPassword}
-                  disabled={!password}
-                  title="Скопировать пароль"
-                >
-                  <Copy className="h-4 w-4" />
-                </Button>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                Каждый, кто введёт этот пароль, входит как ведущий. Гости, оставившие
-                поле пустым, ждут в зале ожидания, пока ведущий не впустит их.
-              </p>
-            </div>
-
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <Label htmlFor="room-waiting">Зал ожидания</Label>
-                <p className="text-xs text-muted-foreground">
-                  Гости ждут в зале ожидания, пока вы не впустите их.
-                </p>
-              </div>
-              <Switch id="room-waiting" checked={waitingRoom} onCheckedChange={setWaitingRoom} />
-            </div>
-
-            <div className="flex flex-col gap-2">
               <Label htmlFor="room-max">Макс. участников</Label>
               <Input
                 id="room-max"
@@ -237,8 +207,17 @@ export function RoomSettingsForm({ room, onUpdated, onArchived }: Props) {
               />
             </div>
 
+            <Separator />
+
+            <RoomAccessFields
+              value={access}
+              onChange={setAccess}
+              users={users}
+              ownerId={room.ownerId}
+            />
+
             <div className="flex justify-end">
-              <Button type="submit" disabled={busy || !dirty || !name.trim()}>
+              <Button type="submit" disabled={busy || !dirty || !name.trim() || accessInvalid}>
                 {busy ? <Spinner /> : <Save className="h-4 w-4" />}
                 Сохранить изменения
               </Button>

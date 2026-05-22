@@ -35,15 +35,14 @@ func (s *Service) Mint(ctx context.Context, in CreateInput) (Minted, error) {
 	if in.CompanyID == uuid.Nil {
 		return Minted{}, fmt.Errorf("%w: company is required", ErrValidation)
 	}
+	if in.UserID == uuid.Nil {
+		return Minted{}, fmt.Errorf("%w: user is required", ErrValidation)
+	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" || len(name) > maxNameLength {
 		return Minted{}, fmt.Errorf("%w: name must be 1..%d characters", ErrValidation, maxNameLength)
 	}
-	role := in.Role
-	if role == "" {
-		role = RoleAdmin
-	}
-	if !role.Valid() {
+	if !in.Role.Valid() {
 		return Minted{}, fmt.Errorf("%w: role must be 'admin' or 'member'", ErrValidation)
 	}
 	if in.ExpiresInDays < 0 || in.ExpiresInDays > maxExpiryDays {
@@ -57,13 +56,10 @@ func (s *Service) Mint(ctx context.Context, in CreateInput) (Minted, error) {
 
 	token := Token{
 		CompanyID: in.CompanyID,
+		UserID:    in.UserID,
 		Name:      name,
 		Prefix:    secret[:len(SecretPrefix)+prefixChars],
-		Role:      role,
-	}
-	if in.CreatedBy != uuid.Nil {
-		createdBy := in.CreatedBy
-		token.CreatedBy = &createdBy
+		Role:      in.Role,
 	}
 	if in.ExpiresInDays > 0 {
 		expiresAt := time.Now().Add(time.Duration(in.ExpiresInDays) * 24 * time.Hour)
@@ -94,14 +90,14 @@ func (s *Service) MarkUsed(ctx context.Context, id uuid.UUID) error {
 	return s.repo.TouchLastUsed(ctx, id)
 }
 
-// List returns a company's API tokens, newest first.
-func (s *Service) List(ctx context.Context, companyID uuid.UUID) ([]Token, error) {
-	return s.repo.ListByCompany(ctx, companyID)
+// ListByUser returns a user's own API tokens, newest first.
+func (s *Service) ListByUser(ctx context.Context, userID uuid.UUID) ([]Token, error) {
+	return s.repo.ListByUser(ctx, userID)
 }
 
-// Revoke permanently disables a token within a company.
-func (s *Service) Revoke(ctx context.Context, companyID, id uuid.UUID) (Token, error) {
-	return s.repo.Revoke(ctx, companyID, id)
+// Revoke permanently disables one of a user's own tokens.
+func (s *Service) Revoke(ctx context.Context, userID, id uuid.UUID) (Token, error) {
+	return s.repo.Revoke(ctx, userID, id)
 }
 
 // generateSecret builds a token secret: SecretPrefix followed by a URL-safe,

@@ -150,7 +150,9 @@ func (r *Repository) FilesBySession(ctx context.Context, sessionID uuid.UUID) ([
 	}
 	defer rows.Close()
 
-	var out []File
+	// Never nil: this slice becomes a recording session's `files` JSON array,
+	// and the API contract declares it a (possibly empty) array, not null.
+	out := []File{}
 	for rows.Next() {
 		f, err := scanFile(rows)
 		if err != nil {

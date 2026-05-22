@@ -54,7 +54,7 @@ export function SessionPage() {
   const compositeVideo = useMemo(
     () =>
       detail?.recordings
-        .flatMap((r) => r.files)
+        .flatMap((r) => r.files ?? [])
         .find((f) => f.kind === 'composite_video' && f.status === 'complete'),
     [detail],
   )

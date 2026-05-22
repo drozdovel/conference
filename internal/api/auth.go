@@ -91,9 +91,10 @@ func (s *Server) authenticate(ctx context.Context, raw string) (identity, error)
 	return identity{UserID: user.ID, CompanyID: user.CompanyID, Role: user.Role}, nil
 }
 
-// authenticateToken verifies an API token and maps it to an identity. The
-// token's company and role scope and authorize the request exactly as a JWT's
-// claims would; UserID is the admin who minted it (zero if that user is gone).
+// authenticateToken verifies an API token and maps it to the identity of the
+// user it belongs to. The token acts as that user: it resolves to the user's
+// current company and role, so a role change or a company move takes effect at
+// once — exactly as for a session JWT.
 func (s *Server) authenticateToken(ctx context.Context, raw string) (identity, error) {
 	token, err := s.apitokens.Verify(ctx, raw)
 	if err != nil {
@@ -104,11 +105,11 @@ func (s *Server) authenticateToken(ctx context.Context, raw string) (identity, e
 	if err := s.apitokens.MarkUsed(ctx, token.ID); err != nil {
 		s.log.Warn("touch api token last-used", "err", err, "token", token.ID)
 	}
-	id := identity{CompanyID: token.CompanyID, Role: users.Role(token.Role)}
-	if token.CreatedBy != nil {
-		id.UserID = *token.CreatedBy
+	user, err := s.users.GetByID(ctx, token.UserID)
+	if err != nil {
+		return identity{}, err
 	}
-	return id, nil
+	return identity{UserID: user.ID, CompanyID: user.CompanyID, Role: user.Role}, nil
 }
 
 // requireAuth is middleware that rejects requests without a valid credential

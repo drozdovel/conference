@@ -99,8 +99,8 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	filter.RoomID = &room.ID
 
-	companyID := s.identityOf(r).CompanyID
-	page, err := s.sessions.ListByCompany(r.Context(), companyID, filter)
+	id := s.identityOf(r)
+	page, err := s.sessions.ListByCompany(r.Context(), id.CompanyID, id.UserID, filter)
 	if err != nil {
 		s.log.Error("list sessions", "err", err, "room", room.ID)
 		writeError(w, http.StatusInternalServerError, "could not list sessions")
@@ -123,10 +123,10 @@ func (s *Server) handleListCompanySessions(w http.ResponseWriter, r *http.Reques
 	}
 	filter.RoomID = roomID
 
-	companyID := s.identityOf(r).CompanyID
-	page, err := s.sessions.ListByCompany(r.Context(), companyID, filter)
+	id := s.identityOf(r)
+	page, err := s.sessions.ListByCompany(r.Context(), id.CompanyID, id.UserID, filter)
 	if err != nil {
-		s.log.Error("list company sessions", "err", err, "company", companyID)
+		s.log.Error("list company sessions", "err", err, "company", id.CompanyID)
 		writeError(w, http.StatusInternalServerError, "could not list sessions")
 		return
 	}
@@ -368,7 +368,8 @@ func (s *Server) handleTranscribeSession(w http.ResponseWriter, r *http.Request)
 // writes the error response and returns false when it does not, so it doubles
 // as a cross-tenant authorization guard for resources owned by a room.
 func (s *Server) ensureRoomInCompany(w http.ResponseWriter, r *http.Request, roomID uuid.UUID, notFoundMsg string) bool {
-	_, err := s.rooms.GetByID(r.Context(), s.identityOf(r).CompanyID, roomID)
+	id := s.identityOf(r)
+	_, err := s.rooms.GetByID(r.Context(), id.CompanyID, id.UserID, roomID)
 	if errors.Is(err, rooms.ErrNotFound) {
 		writeError(w, http.StatusNotFound, notFoundMsg)
 		return false

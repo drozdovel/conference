@@ -174,11 +174,12 @@ func (s *Server) roomByID(w http.ResponseWriter, r *http.Request) (rooms.Room, b
 		return s.checkRoomLookup(w, room, err)
 	}
 
-	id, ok := uuidParam(w, r, "id")
+	roomID, ok := uuidParam(w, r, "id")
 	if !ok {
 		return rooms.Room{}, false
 	}
-	room, err := s.rooms.GetByID(r.Context(), s.identityOf(r).CompanyID, id)
+	caller := s.identityOf(r)
+	room, err := s.rooms.GetByID(r.Context(), caller.CompanyID, caller.UserID, roomID)
 	return s.checkRoomLookup(w, room, err)
 }
 

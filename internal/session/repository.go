@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/botassist/conference/internal/rooms"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -153,11 +154,14 @@ func escapeLike(s string) string {
 }
 
 // sessionFilterSQL builds the WHERE clause and its ordered arguments for a
-// company-scoped session query. company_id is always constrained; every other
-// clause is added only when its filter field is set.
-func sessionFilterSQL(companyID uuid.UUID, f Filter) (string, []any) {
+// company-scoped session query. company_id and the room-access predicate (which
+// hides private rooms the caller cannot reach) are always constrained; every
+// other clause is added only when its filter field is set.
+func sessionFilterSQL(companyID, userID uuid.UUID, f Filter) (string, []any) {
 	conds := []string{"r.company_id = $1"}
 	args := []any{companyID}
+	args = append(args, userID)
+	conds = append(conds, rooms.AccessClauseSQL("r", len(args)))
 	addCond := func(format string, val any) {
 		args = append(args, val)
 		conds = append(conds, fmt.Sprintf(format, len(args)))
@@ -188,10 +192,11 @@ func sessionFilterSQL(companyID uuid.UUID, f Filter) (string, []any) {
 }
 
 // ListByCompany lists a company's meeting sessions across all of its rooms,
-// newest first, with aggregate counts. It returns the requested page and the
-// total number of sessions matching the filter.
-func (r *Repository) ListByCompany(ctx context.Context, companyID uuid.UUID, f Filter) ([]Summary, int, error) {
-	where, args := sessionFilterSQL(companyID, f)
+// newest first, with aggregate counts. Sessions of private rooms the caller
+// cannot reach are excluded. It returns the requested page and the total
+// number of sessions matching the filter.
+func (r *Repository) ListByCompany(ctx context.Context, companyID, userID uuid.UUID, f Filter) ([]Summary, int, error) {
+	where, args := sessionFilterSQL(companyID, userID, f)
 
 	var total int
 	if err := r.pool.QueryRow(ctx,

@@ -115,6 +115,34 @@ func (r *Repository) ListByCompany(ctx context.Context, companyID uuid.UUID) ([]
 	return out, rows.Err()
 }
 
+// AllInCompany reports whether every id in userIDs belongs to a user of the
+// given company. Duplicate ids are tolerated; an empty input is trivially true.
+func (r *Repository) AllInCompany(ctx context.Context, companyID uuid.UUID, userIDs []uuid.UUID) (bool, error) {
+	seen := make(map[uuid.UUID]struct{}, len(userIDs))
+	ids := make([]string, 0, len(userIDs))
+	for _, id := range userIDs {
+		if id == uuid.Nil {
+			return false, nil
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id.String())
+	}
+	if len(ids) == 0 {
+		return true, nil
+	}
+	var n int
+	err := r.pool.QueryRow(ctx,
+		`SELECT count(*) FROM users WHERE company_id = $1 AND id = ANY($2::uuid[])`,
+		companyID, ids).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("count users in company: %w", err)
+	}
+	return n == len(ids), nil
+}
+
 // Update applies a partial update to a user and returns the refreshed row,
 // scoped to one company. A nil field in UpdateInput leaves that column
 // unchanged.

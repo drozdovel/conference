@@ -6,12 +6,13 @@ import {
   Lock,
   Plus,
   RotateCcw,
+  Shield,
   Trash2,
   Users,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
-import type { Room } from '@/lib/types'
+import type { Room, User } from '@/lib/types'
 import { cn, formatDateTime } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
@@ -21,6 +22,7 @@ import { CreateRoomDialog } from '@/components/admin/CreateRoomDialog'
 export function RoomsListPage() {
   const navigate = useNavigate()
   const [rooms, setRooms] = useState<Room[]>([])
+  const [users, setUsers] = useState<User[]>([])
   const [loading, setLoading] = useState(true)
   const [createOpen, setCreateOpen] = useState(false)
 
@@ -37,6 +39,19 @@ export function RoomsListPage() {
   useEffect(() => {
     void load()
   }, [load])
+
+  // The company roster names each room's owner on its card.
+  useEffect(() => {
+    api
+      .listUsers()
+      .then(setUsers)
+      .catch(() => setUsers([]))
+  }, [])
+
+  const ownerName = useCallback(
+    (room: Room) => users.find((u) => u.id === room.ownerId)?.name,
+    [users],
+  )
 
   // Every room has a single entry link; open it in a new tab so the rooms
   // list stays put behind it. On the pre-join screen the room's password
@@ -102,6 +117,7 @@ export function RoomsListPage() {
         <div className="flex flex-col gap-8">
           <RoomGrid
             rooms={activeRooms}
+            ownerName={ownerName}
             onOpen={(room) => navigate(`/rooms/${room.id}`)}
             onEnter={openRoom}
             onCopy={copyLink}
@@ -113,6 +129,7 @@ export function RoomsListPage() {
               <h2 className="mb-3 text-sm font-medium text-muted-foreground">В архиве</h2>
               <RoomGrid
                 rooms={archivedRooms}
+                ownerName={ownerName}
                 onOpen={(room) => navigate(`/rooms/${room.id}`)}
                 onEnter={openRoom}
                 onCopy={copyLink}
@@ -135,6 +152,7 @@ export function RoomsListPage() {
 
 interface RoomGridProps {
   rooms: Room[]
+  ownerName: (room: Room) => string | undefined
   onOpen: (room: Room) => void
   onEnter: (room: Room) => void
   onCopy: (room: Room) => void
@@ -142,7 +160,7 @@ interface RoomGridProps {
   onReactivate: (room: Room) => void
 }
 
-function RoomGrid({ rooms, onOpen, onEnter, onCopy, onArchive, onReactivate }: RoomGridProps) {
+function RoomGrid({ rooms, ownerName, onOpen, onEnter, onCopy, onArchive, onReactivate }: RoomGridProps) {
   if (rooms.length === 0) return null
   return (
     <div className="grid gap-4 sm:grid-cols-2">
@@ -150,6 +168,7 @@ function RoomGrid({ rooms, onOpen, onEnter, onCopy, onArchive, onReactivate }: R
         <RoomCard
           key={room.id}
           room={room}
+          ownerName={ownerName(room)}
           onOpen={onOpen}
           onEnter={onEnter}
           onCopy={onCopy}
@@ -163,6 +182,7 @@ function RoomGrid({ rooms, onOpen, onEnter, onCopy, onArchive, onReactivate }: R
 
 function RoomCard({
   room,
+  ownerName,
   onOpen,
   onEnter,
   onCopy,
@@ -170,6 +190,7 @@ function RoomCard({
   onReactivate,
 }: {
   room: Room
+  ownerName?: string
   onOpen: (room: Room) => void
   onEnter: (room: Room) => void
   onCopy: (room: Room) => void
@@ -202,7 +223,10 @@ function RoomCard({
         </p>
       </CardHeader>
       <CardContent className="text-xs text-muted-foreground">
-        <p>Создана {formatDateTime(room.createdAt)}</p>
+        <p>
+          Создана {formatDateTime(room.createdAt)}
+          {ownerName ? ` · ${ownerName}` : ''}
+        </p>
         <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
           <span>
             <span className="font-mono text-foreground">/r/{room.slug}</span>
@@ -216,6 +240,11 @@ function RoomCard({
             </span>
           ) : null}
           {room.waitingRoom ? <span>зал ожидания</span> : null}
+          {room.privateSessions ? (
+            <span className="inline-flex items-center gap-1">
+              <Shield className="h-3 w-3" /> приватная
+            </span>
+          ) : null}
         </p>
       </CardContent>
       <CardFooter className="flex-wrap">

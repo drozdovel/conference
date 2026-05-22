@@ -1,16 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { api } from '@/lib/api'
-import { useAccount } from '@/lib/session'
 import type { User } from '@/lib/types'
 import { PageSpinner } from '@/components/ui/spinner'
 import { ApiTokensSection } from '@/components/cabinet/ApiTokensSection'
 import { CompanySettings } from '@/components/cabinet/CompanySettings'
 import { TeamSection } from '@/components/cabinet/TeamSection'
 
-/** CabinetPage is the personal cabinet: company settings and team management. */
+/** CabinetPage is the personal cabinet: company settings, team management and
+ *  the user's own API tokens. */
 export function CabinetPage() {
-  const { isAdmin } = useAccount()
   const [users, setUsers] = useState<User[]>([])
   const [loading, setLoading] = useState(true)
 
@@ -46,7 +45,7 @@ export function CabinetPage() {
             users={users}
             onAdded={(user) => setUsers((prev) => [...prev, user])}
           />
-          {isAdmin ? <ApiTokensSection /> : null}
+          <ApiTokensSection />
         </div>
       )}
     </div>

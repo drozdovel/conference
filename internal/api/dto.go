@@ -5,6 +5,7 @@ import (
 
 	"github.com/botassist/conference/internal/companies"
 	"github.com/botassist/conference/internal/users"
+	"github.com/google/uuid"
 )
 
 // --- auth ---
@@ -61,30 +62,41 @@ type updateUserRequest struct {
 // --- api tokens ---
 
 // createTokenRequest mints a long-lived API token for programmatic access
-// (Claude Code / the MCP server). The plaintext secret is returned once.
+// (Claude Code / the MCP server). The plaintext secret is returned once. The
+// token acts as the calling user and inherits their role — there is no role
+// field to choose.
 type createTokenRequest struct {
 	Name          string `json:"name"`
-	Role          string `json:"role"`          // "admin" | "member"; empty defaults to "admin"
 	ExpiresInDays int    `json:"expiresInDays"` // 0 = never expires
 }
 
 // --- rooms ---
 
+// createRoomRequest creates a room. Password and WaitingRoom are coupled (one
+// without the other is rejected); MemberIDs is the private-session access list.
 type createRoomRequest struct {
-	Name            string     `json:"name"`
-	Description     string     `json:"description"`
-	ScheduledAt     *time.Time `json:"scheduledAt"`
-	MaxParticipants int        `json:"maxParticipants"`
+	Name            string      `json:"name"`
+	Description     string      `json:"description"`
+	Password        string      `json:"password"`
+	WaitingRoom     bool        `json:"waitingRoom"`
+	PrivateSessions bool        `json:"privateSessions"`
+	MemberIDs       []uuid.UUID `json:"memberIds"`
+	ScheduledAt     *time.Time  `json:"scheduledAt"`
+	MaxParticipants int         `json:"maxParticipants"`
 }
 
+// updateRoomRequest applies a partial room update; a nil field is left
+// unchanged. A non-nil MemberIDs (even an empty array) replaces the access list.
 type updateRoomRequest struct {
-	Slug            *string    `json:"slug"`
-	Name            *string    `json:"name"`
-	Description     *string    `json:"description"`
-	Password        *string    `json:"password"`
-	WaitingRoom     *bool      `json:"waitingRoom"`
-	ScheduledAt     *time.Time `json:"scheduledAt"`
-	MaxParticipants *int       `json:"maxParticipants"`
+	Slug            *string      `json:"slug"`
+	Name            *string      `json:"name"`
+	Description     *string      `json:"description"`
+	Password        *string      `json:"password"`
+	WaitingRoom     *bool        `json:"waitingRoom"`
+	PrivateSessions *bool        `json:"privateSessions"`
+	MemberIDs       *[]uuid.UUID `json:"memberIds"`
+	ScheduledAt     *time.Time   `json:"scheduledAt"`
+	MaxParticipants *int         `json:"maxParticipants"`
 }
 
 // --- join ---

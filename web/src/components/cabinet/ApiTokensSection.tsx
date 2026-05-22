@@ -30,8 +30,9 @@ function tokenState(token: ApiToken): 'revoked' | 'expired' | null {
   return null
 }
 
-/** ApiTokensSection lets an admin mint and revoke the long-lived API tokens
- *  that drive the company from Claude Code and the MCP server. */
+/** ApiTokensSection lets a user mint and revoke their own long-lived API
+ *  tokens — the credentials that drive Claude Code and the MCP server. Each
+ *  token acts as that user and inherits their room access. */
 export function ApiTokensSection() {
   const [tokens, setTokens] = useState<ApiToken[]>([])
   const [loading, setLoading] = useState(true)
@@ -95,7 +96,7 @@ export function ApiTokensSection() {
           </div>
         ) : tokens.length === 0 ? (
           <p className="py-2 text-sm text-muted-foreground">
-            Пока нет API-токенов. Создайте токен, чтобы управлять компанией из Claude Code.
+            Пока нет API-токенов. Создайте токен, чтобы работать из Claude Code от своего имени.
           </p>
         ) : (
           <ul className="flex flex-col divide-y divide-border">

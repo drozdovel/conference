@@ -58,13 +58,13 @@ export interface CreateUserInput {
 
 // --- API tokens ---
 
-/** ApiToken is a long-lived, company-scoped credential for programmatic admin
- *  access (Claude Code / the MCP server). The secret never appears here — only
- *  its prefix, for identification. */
+/** ApiToken is a long-lived, user-scoped credential for programmatic access
+ *  (Claude Code / the MCP server). It acts as the user it belongs to. The
+ *  secret never appears here — only its prefix, for identification. */
 export interface ApiToken {
   id: string
   companyId: string
-  createdBy?: string
+  userId: string
   name: string
   prefix: string
   role: UserRole
@@ -81,11 +81,10 @@ export interface MintedToken {
   secret: string
 }
 
-/** CreateTokenInput mints an API token. expiresInDays of 0 means it never
- *  expires. */
+/** CreateTokenInput mints an API token. The token acts as the calling user and
+ *  inherits their role. expiresInDays of 0 means it never expires. */
 export interface CreateTokenInput {
   name: string
-  role: UserRole
   expiresInDays: number
 }
 
@@ -103,6 +102,14 @@ export interface Room {
    *  returned on the authenticated room endpoints, never the public one. */
   password: string
   waitingRoom: boolean
+  /** privateSessions restricts the room and its session history to ownerId and
+   *  memberIds — even another admin cannot see it when this is on. */
+  privateSessions: boolean
+  /** ownerId is the user who created the room. */
+  ownerId?: string
+  /** memberIds is the private-session access list. Present only on a
+   *  single-room read, not in the rooms list. */
+  memberIds?: string[]
   scheduledAt?: string
   maxParticipants: number
   createdAt: string
@@ -203,17 +210,23 @@ export interface RecordingSession {
 export interface CreateRoomInput {
   name: string
   description: string
+  password: string
+  waitingRoom: boolean
+  privateSessions: boolean
+  memberIds: string[]
   maxParticipants: number
 }
 
 /** UpdateRoomInput is a partial room update; an omitted field is left
- *  unchanged. */
+ *  unchanged. A non-empty memberIds replaces the access list. */
 export interface UpdateRoomInput {
   slug?: string
   name?: string
   description?: string
   password?: string
   waitingRoom?: boolean
+  privateSessions?: boolean
+  memberIds?: string[]
   maxParticipants?: number
 }
 

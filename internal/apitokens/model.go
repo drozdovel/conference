@@ -1,7 +1,8 @@
-// Package apitokens owns long-lived API tokens: company-scoped bearer
-// credentials for programmatic admin access (Claude Code / the MCP server).
-// A token authorizes a request exactly like a user session JWT — it carries a
-// company and a role — so the same requireAuth / requireRole gates apply.
+// Package apitokens owns long-lived API tokens: user-scoped bearer credentials
+// for programmatic access (Claude Code / the MCP server). A token acts as the
+// user who owns it — it resolves to that user's identity and inherits their
+// company, role and per-room permissions — so the same requireAuth gate and
+// room-access checks apply to a token-authenticated request as to a session.
 package apitokens
 
 import (
@@ -36,10 +37,13 @@ func (r Role) Valid() bool { return r == RoleAdmin || r == RoleMember }
 // Token is an API token as stored in the database. The secret and its hash
 // never leave the server — Token carries neither: the plaintext is returned
 // exactly once at creation (see Minted), and only its SHA-256 hash is stored.
+//
+// UserID is the user the token belongs to and acts as; the token is deleted
+// with that user (ON DELETE CASCADE).
 type Token struct {
 	ID         uuid.UUID  `json:"id"`
 	CompanyID  uuid.UUID  `json:"companyId"`
-	CreatedBy  *uuid.UUID `json:"createdBy,omitempty"`
+	UserID     uuid.UUID  `json:"userId"`
 	Name       string     `json:"name"`
 	Prefix     string     `json:"prefix"`
 	Role       Role       `json:"role"`
@@ -59,11 +63,11 @@ type Minted struct {
 	Secret string `json:"secret"`
 }
 
-// CreateInput is the payload for minting a token. CompanyID and CreatedBy come
-// from the authenticated caller.
+// CreateInput is the payload for minting a token. CompanyID, UserID and Role
+// all come from the authenticated caller — the token acts as that user.
 type CreateInput struct {
 	CompanyID uuid.UUID
-	CreatedBy uuid.UUID
+	UserID    uuid.UUID
 	Name      string
 	Role      Role
 	// ExpiresInDays is optional; 0 means the token never expires.

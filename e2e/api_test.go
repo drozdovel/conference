@@ -76,10 +76,9 @@ func TestBasicAPIFlow(t *testing.T) {
 	c.do(t, http.MethodPost, "/api/v1/admin/rooms", auth.Token, map[string]any{
 		"name":            "E2E Room " + suffix,
 		"description":     "created by API e2e",
-		"type":            "conference",
 		"maxParticipants": 8,
 	}, http.StatusCreated, &createdRoom)
-	if createdRoom.ID == "" || createdRoom.Slug == "" || createdRoom.Type != "conference" {
+	if createdRoom.ID == "" || createdRoom.Slug == "" {
 		t.Fatalf("create room returned unexpected payload: %+v", createdRoom)
 	}
 
@@ -117,10 +116,10 @@ func TestBasicAPIFlow(t *testing.T) {
 	}
 	c.do(t, http.MethodPost, "/api/v1/admin/api-tokens", auth.Token, map[string]any{
 		"name":          "E2E token " + suffix,
-		"role":          "member",
 		"expiresInDays": 1,
 	}, http.StatusCreated, &minted)
-	if !strings.HasPrefix(minted.Secret, "cft_") || minted.Token.ID == "" || minted.Token.Role != "member" {
+	// The token acts as the calling user, so it inherits their role — admin.
+	if !strings.HasPrefix(minted.Secret, "cft_") || minted.Token.ID == "" || minted.Token.Role != "admin" {
 		t.Fatalf("api token response unexpected: %+v", minted)
 	}
 
@@ -129,6 +128,38 @@ func TestBasicAPIFlow(t *testing.T) {
 	if !containsRoom(roomsByToken, createdRoom.ID) {
 		t.Fatalf("api token could not list created room %s: %+v", createdRoom.ID, roomsByToken)
 	}
+
+	// Private rooms are invisible to a company member who was not granted
+	// access — even though they share the company.
+	var memberAuth struct {
+		Token string `json:"token"`
+	}
+	c.do(t, http.MethodPost, "/api/v1/auth/login", "", map[string]any{
+		"email":    "e2e-member+" + suffix + "@example.test",
+		"password": "correct-horse-battery-staple",
+	}, http.StatusOK, &memberAuth)
+
+	var privateRoom roomDTO
+	c.do(t, http.MethodPost, "/api/v1/admin/rooms", auth.Token, map[string]any{
+		"name":            "E2E Private " + suffix,
+		"privateSessions": true,
+	}, http.StatusCreated, &privateRoom)
+	if !privateRoom.PrivateSessions {
+		t.Fatalf("private room not marked private: %+v", privateRoom)
+	}
+
+	var memberRooms []roomDTO
+	c.do(t, http.MethodGet, "/api/v1/admin/rooms", memberAuth.Token, nil, http.StatusOK, &memberRooms)
+	if containsRoom(memberRooms, privateRoom.ID) {
+		t.Fatalf("private room %s leaked into a non-member's room list", privateRoom.ID)
+	}
+	c.do(t, http.MethodGet, "/api/v1/admin/rooms/"+privateRoom.ID, memberAuth.Token, nil, http.StatusNotFound, nil)
+
+	// Granting the member access makes the room reachable for them.
+	c.do(t, http.MethodPatch, "/api/v1/admin/rooms/"+privateRoom.ID, auth.Token, map[string]any{
+		"memberIds": []string{teammate.ID},
+	}, http.StatusOK, nil)
+	c.do(t, http.MethodGet, "/api/v1/admin/rooms/"+privateRoom.ID, memberAuth.Token, nil, http.StatusOK, nil)
 
 	var sessions struct {
 		Items []any `json:"items"`
@@ -148,10 +179,12 @@ type user struct {
 }
 
 type roomDTO struct {
-	ID   string `json:"id"`
-	Slug string `json:"slug"`
-	Name string `json:"name"`
-	Type string `json:"type"`
+	ID              string   `json:"id"`
+	Slug            string   `json:"slug"`
+	Name            string   `json:"name"`
+	OwnerID         string   `json:"ownerId"`
+	PrivateSessions bool     `json:"privateSessions"`
+	MemberIDs       []string `json:"memberIds"`
 }
 
 type publicRoom struct {

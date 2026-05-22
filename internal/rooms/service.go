@@ -41,6 +41,39 @@ func validateSlug(slug string) error {
 	return nil
 }
 
+// ValidatePasswordLobby enforces that a room's password and waiting room travel
+// together: a waiting room requires a password, and a password requires a
+// waiting room. password is expected to be already trimmed.
+func ValidatePasswordLobby(password string, waitingRoom bool) error {
+	if (password != "") != waitingRoom {
+		return fmt.Errorf(
+			"%w: a waiting room requires a password, and a password requires a waiting room",
+			ErrValidation)
+	}
+	return nil
+}
+
+// dedupeUUIDs returns ids with the nil UUID and duplicates removed, preserving
+// first-seen order. It returns nil for an empty result.
+func dedupeUUIDs(ids []uuid.UUID) []uuid.UUID {
+	if len(ids) == 0 {
+		return nil
+	}
+	seen := make(map[uuid.UUID]struct{}, len(ids))
+	out := make([]uuid.UUID, 0, len(ids))
+	for _, id := range ids {
+		if id == uuid.Nil {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	return out
+}
+
 // Service holds room business logic.
 type Service struct {
 	repo *Repository
@@ -76,6 +109,9 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Room, error) {
 	if len(password) > maxPasswordLength {
 		return Room{}, fmt.Errorf("%w: password must be at most %d characters", ErrValidation, maxPasswordLength)
 	}
+	if err := ValidatePasswordLobby(password, in.WaitingRoom); err != nil {
+		return Room{}, err
+	}
 
 	slug, err := s.resolveSlug(ctx, in.Slug)
 	if err != nil {
@@ -89,6 +125,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Room, error) {
 		Status:          StatusActive,
 		Password:        password,
 		WaitingRoom:     in.WaitingRoom,
+		PrivateSessions: in.PrivateSessions,
 		ScheduledAt:     in.ScheduledAt,
 		MaxParticipants: maxPeople,
 	}
@@ -98,17 +135,37 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Room, error) {
 		ownerID := in.OwnerID
 		room.OwnerID = &ownerID
 	}
-	return s.repo.Insert(ctx, room)
+	created, err := s.repo.Insert(ctx, room, dedupeUUIDs(in.MemberIDs))
+	if err != nil {
+		return Room{}, err
+	}
+	return s.withMembers(ctx, created)
 }
 
-// List returns every room belonging to a company.
-func (s *Service) List(ctx context.Context, companyID uuid.UUID) ([]Room, error) {
-	return s.repo.List(ctx, companyID)
+// List returns every room in a company that the given user may reach.
+func (s *Service) List(ctx context.Context, companyID, userID uuid.UUID) ([]Room, error) {
+	return s.repo.List(ctx, companyID, userID)
 }
 
-// GetByID fetches a room by id within a company.
-func (s *Service) GetByID(ctx context.Context, companyID, id uuid.UUID) (Room, error) {
-	return s.repo.GetByID(ctx, companyID, id)
+// GetByID fetches a room by id within a company, denying it (as ErrNotFound)
+// when the room is private and the user is neither its owner nor a member.
+func (s *Service) GetByID(ctx context.Context, companyID, userID, id uuid.UUID) (Room, error) {
+	room, err := s.repo.GetByID(ctx, companyID, userID, id)
+	if err != nil {
+		return Room{}, err
+	}
+	return s.withMembers(ctx, room)
+}
+
+// withMembers populates a room's private-session access list, so every
+// single-room read returns a complete Room.
+func (s *Service) withMembers(ctx context.Context, room Room) (Room, error) {
+	members, err := s.repo.ListMembers(ctx, room.ID)
+	if err != nil {
+		return Room{}, fmt.Errorf("list room members: %w", err)
+	}
+	room.MemberIDs = members
+	return room, nil
 }
 
 // GetByIDUnscoped fetches a room by id with no company scope. It is reserved
@@ -123,8 +180,10 @@ func (s *Service) GetBySlug(ctx context.Context, slug string) (Room, error) {
 }
 
 // Update applies a partial update after validating the supplied fields, scoped
-// to the caller's company.
-func (s *Service) Update(ctx context.Context, companyID, id uuid.UUID, in UpdateInput) (Room, error) {
+// to the caller's company and to rooms the user may reach. The password ⇄
+// waiting-room coupling is checked by the caller, which knows the room's
+// pre-update state.
+func (s *Service) Update(ctx context.Context, companyID, userID, id uuid.UUID, in UpdateInput) (Room, error) {
 	if in.Slug != nil {
 		trimmed := strings.TrimSpace(*in.Slug)
 		if err := validateSlug(trimmed); err != nil {
@@ -152,19 +211,36 @@ func (s *Service) Update(ctx context.Context, companyID, id uuid.UUID, in Update
 	if in.MaxParticipants != nil && (*in.MaxParticipants <= 0 || *in.MaxParticipants > hardMaxPeople) {
 		return Room{}, fmt.Errorf("%w: maxParticipants must be 1..%d", ErrValidation, hardMaxPeople)
 	}
-	return s.repo.Update(ctx, companyID, id, in)
+	if in.MemberIDs != nil {
+		deduped := dedupeUUIDs(*in.MemberIDs)
+		in.MemberIDs = &deduped
+	}
+	updated, err := s.repo.Update(ctx, companyID, userID, id, in)
+	if err != nil {
+		return Room{}, err
+	}
+	return s.withMembers(ctx, updated)
 }
 
 // Archive soft-deletes a room: it stays in the database but is no longer
-// joinable. It is scoped to the caller's company.
-func (s *Service) Archive(ctx context.Context, companyID, id uuid.UUID) (Room, error) {
-	return s.repo.SetStatus(ctx, companyID, id, StatusArchived)
+// joinable. It is scoped to the caller's company and to rooms the user may
+// reach.
+func (s *Service) Archive(ctx context.Context, companyID, userID, id uuid.UUID) (Room, error) {
+	room, err := s.repo.SetStatus(ctx, companyID, userID, id, StatusArchived)
+	if err != nil {
+		return Room{}, err
+	}
+	return s.withMembers(ctx, room)
 }
 
 // Reactivate restores an archived room to active, making it joinable again. It
-// is scoped to the caller's company.
-func (s *Service) Reactivate(ctx context.Context, companyID, id uuid.UUID) (Room, error) {
-	return s.repo.SetStatus(ctx, companyID, id, StatusActive)
+// is scoped to the caller's company and to rooms the user may reach.
+func (s *Service) Reactivate(ctx context.Context, companyID, userID, id uuid.UUID) (Room, error) {
+	room, err := s.repo.SetStatus(ctx, companyID, userID, id, StatusActive)
+	if err != nil {
+		return Room{}, err
+	}
+	return s.withMembers(ctx, room)
 }
 
 // resolveSlug returns the slug to persist for a new room: a caller-supplied one

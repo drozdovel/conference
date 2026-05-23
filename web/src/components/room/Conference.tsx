@@ -27,23 +27,25 @@ interface Props {
   onLeave: () => void
 }
 
-// Recording quality lives or dies by what the publisher sends. Track egress
-// can only subscribe to layers the SFU is actually publishing, and it has no
-// API to request a specific simulcast layer — it takes whatever is forwarded.
+// Camera publishing: two simulcast layers — high (720p, ~1.5 Mbps) and mid
+// (540p, ~600 kbps). Live viewers stay adaptive between the two — a phone on
+// 3G drops to 540p, a desktop on cable gets 720p. Track egress (which can't
+// signal a layer preference) ends up on the lowest published layer — 540p
+// instead of the default low's ~180p — so the recording's camera tile is
+// noticeably better than the LiveKit default. dynacast stays off so both
+// layers are always being forwarded, regardless of who is watching.
 //
-// In practice, even with dynacast off, an egress subscriber that doesn't
-// signal a video-size preference ends up on the lowest simulcast layer
-// (~170 kbps, ~360p upscaled to the 1080p canvas). Turning simulcast off
-// publishes a single high-quality layer that the egress can't miss — at the
-// cost of no adaptive downgrade for poor-network live viewers, which is the
-// right trade for an MVP where quality of the recording matters more than
-// resiliency on flaky mobile networks.
+// The genuine fix for "adaptive live AND 720p recording at the same time" is
+// a Chrome-based egress (TrackComposite/RoomComposite) which can subscribe at
+// high quality — at ~2-3 cores per recording, which defeats the whole point
+// of moving off the live composite. The two-layer trade is the right balance
+// for the MVP.
 const roomOptions = {
   adaptiveStream: true,
   dynacast: false,
   publishDefaults: {
-    simulcast: false,
     videoEncoding: VideoPresets.h720.encoding,
+    videoSimulcastLayers: [VideoPresets.h540],
     screenShareEncoding: ScreenSharePresets.h1080fps30.encoding,
   },
 }

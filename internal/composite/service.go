@@ -73,6 +73,22 @@ func (s *Service) ByRoomSession(ctx context.Context, roomSessionID uuid.UUID) (J
 	return s.repo.ByRoomSession(ctx, roomSessionID)
 }
 
+// IsPending reports whether an offline composite render is queued or running
+// for a meeting. Transcription's composite mode wires this in so it waits
+// for the offline render to finish before giving up — recording_files alone
+// no longer signals "in progress" since the composite row is only inserted
+// once ffmpeg succeeds.
+func (s *Service) IsPending(ctx context.Context, roomSessionID uuid.UUID) (bool, error) {
+	job, err := s.repo.ByRoomSession(ctx, roomSessionID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return job.Status == StatusPending || job.Status == StatusProcessing, nil
+}
+
 // RunWorker claims and processes queued render jobs until ctx is cancelled.
 // Multiple workers — on the same host or across hosts — can run this loop
 // safely: ClaimNext uses FOR UPDATE SKIP LOCKED and processing jobs are

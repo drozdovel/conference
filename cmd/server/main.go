@@ -100,6 +100,11 @@ func run(migrateOnly bool, log *slog.Logger) error {
 		composite.NewRepository(pool), recording.NewRepository(pool),
 		s3, cfg.S3.Prefix, "ffmpeg", log)
 
+	// Transcription's composite-mode wait now also polls the offline render
+	// queue; without this, it gives up before ffmpeg finishes (the
+	// composite_video file row is only written at the end of a render).
+	transcriptionSvc.SetCompositePendingCheck(compositeSvc.IsPending)
+
 	server := api.NewServer(
 		cfg, companiesSvc, usersSvc, roomsSvc, recordingSvc, sessionSvc,
 		transcriptionSvc, compositeSvc, apiTokensSvc, lobbySvc, lkClient, s3, ratelimit.New(pool),

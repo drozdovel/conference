@@ -30,9 +30,11 @@ const (
 	chunkSettleTimeout  = 2 * time.Minute
 	chunkSettleInterval = 5 * time.Second
 
-	// "composite" mode waits this long for the composite-video egress to
-	// finish and upload before giving up on transcribing it.
-	compositeReadyTimeout  = 5 * time.Minute
+	// "composite" mode waits this long for the composite-video file to
+	// land — either the legacy live composite egress or the offline ffmpeg
+	// render. Long enough for a multi-hour meeting to finish rendering on
+	// modest hardware before transcription abandons it.
+	compositeReadyTimeout  = 30 * time.Minute
 	compositeReadyInterval = 5 * time.Second
 	// compositeGapMS: in composite mode, a pause longer than this between a
 	// speaker's words starts a new transcript segment.
@@ -44,17 +46,25 @@ const (
 // in "composite" mode the single composite-video audio is sent to a diarizing
 // provider (ElevenLabs Scribe) which returns one speaker-attributed transcript.
 type Service struct {
-	repo       *Repository
-	recordings *recording.Repository
-	sessions   *session.Service
-	s3         *storage.S3
-	s3Prefix   string
-	client     *Client
-	scribe     *ScribeClient
-	composite  bool
-	keepAudio  bool
-	log        *slog.Logger
+	repo             *Repository
+	recordings       *recording.Repository
+	sessions         *session.Service
+	s3               *storage.S3
+	s3Prefix         string
+	client           *Client
+	scribe           *ScribeClient
+	composite        bool
+	keepAudio        bool
+	compositePending CompositePendingFunc
+	log              *slog.Logger
 }
+
+// CompositePendingFunc reports whether an offline composite render is still
+// in flight for a meeting. The transcription "composite" mode uses it so it
+// doesn't give up before the ffmpeg worker has produced its output — that
+// output only lands in recording_files at success, so polling there alone
+// would return immediately on an empty list.
+type CompositePendingFunc func(ctx context.Context, roomSessionID uuid.UUID) (bool, error)
 
 // NewService builds a transcription Service. It is inert (Enabled reports
 // false) unless a storage backend and the provider for the active mode are
@@ -73,6 +83,14 @@ func NewService(repo *Repository, recordings *recording.Repository, sessions *se
 		keepAudio:  keepAudio,
 		log:        log,
 	}
+}
+
+// SetCompositePendingCheck wires the offline-composite "is render pending"
+// probe into the composite-mode wait loop. Called once from main after both
+// services are constructed; nil-safe — without it, the wait falls back to
+// only looking at recording_files (the legacy live-composite signal).
+func (s *Service) SetCompositePendingCheck(fn CompositePendingFunc) {
+	s.compositePending = fn
 }
 
 // Enabled reports whether transcription can run: storage plus the provider for
@@ -275,8 +293,11 @@ func (s *Service) runComposite(ctx context.Context, transcript Transcript) error
 	return nil
 }
 
-// waitForComposite waits for the meeting's composite-video recording to finish
-// uploading and returns its S3 key, or "" when there is no usable composite.
+// waitForComposite waits for the meeting's composite-video file to land —
+// from the live composite egress (recording_files row in starting/active) or
+// the offline ffmpeg render (composite_jobs row in pending/processing). It
+// returns the S3 key once the file is complete, or "" when no composite is
+// going to arrive.
 func (s *Service) waitForComposite(ctx context.Context, roomSessionID uuid.UUID) (string, error) {
 	deadline := time.Now().Add(compositeReadyTimeout)
 	for {
@@ -304,6 +325,18 @@ func (s *Service) waitForComposite(ctx context.Context, roomSessionID uuid.UUID)
 				}
 			}
 		}
+
+		// The offline path doesn't insert the composite_video row until
+		// after ffmpeg succeeds, so its in-flight state lives on the
+		// composite_jobs queue, not in recording_files. Ask the queue.
+		if !pending && s.compositePending != nil {
+			offline, err := s.compositePending(ctx, roomSessionID)
+			if err != nil {
+				s.log.Warn("check composite job", "err", err, "roomSession", roomSessionID)
+			}
+			pending = offline
+		}
+
 		if !pending || time.Now().After(deadline) {
 			return "", nil
 		}

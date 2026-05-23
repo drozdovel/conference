@@ -52,6 +52,17 @@ func (s *Service) run(ctx context.Context, job Job) error {
 		"cams", len(plan.cams), "screens", len(plan.screens), "audios", len(plan.audios),
 		"canvas", fmt.Sprintf("%dx%d", plan.canvasW, plan.canvasH),
 		"duration_ms", plan.durationMS())
+	// Per-input metadata — surfaces the timing math the filtergraph uses,
+	// so a screen-share that didn't make it into the output reveals
+	// itself as a zero duration or a stray offset.
+	for i, in := range plan.inputs {
+		s.log.Info("composite input",
+			"roomSession", job.RoomSessionID,
+			"i", i, "kind", in.file.Kind,
+			"offset_ms", in.offsetMS, "duration_ms", in.durationMS,
+			"size_bytes", in.file.SizeBytes,
+			"s3_key", in.file.S3Key)
+	}
 	if !plan.hasVideo() {
 		s.log.Info("composite skipped — no video tracks", "roomSession", job.RoomSessionID)
 		return s.repo.SetStatus(ctx, job.ID, StatusComplete, "")

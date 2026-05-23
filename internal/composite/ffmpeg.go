@@ -206,6 +206,12 @@ func (s *Service) runFFmpeg(ctx context.Context, plan *renderPlan, out string) e
 	args = append(args, "-t", fmt.Sprintf("%.3f", durationSec))
 	args = append(args, "-movflags", "+faststart", out)
 
+	// Log the command line at INFO so a wrong filter is reproducible by
+	// running the same args by hand. Quoting -filter_complex (which has
+	// spaces and special chars) is left as the operator's job — the slice
+	// itself shows exactly what was passed to exec.
+	s.log.Info("composite ffmpeg cmd", "argv", append([]string{s.ffmpeg}, args...))
+
 	cmd := exec.CommandContext(ctx, s.ffmpeg, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

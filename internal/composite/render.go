@@ -17,10 +17,14 @@ import (
 // from their kinds and timeline, drives ffmpeg, uploads the result and writes
 // the composite_video file row transcription waits on.
 func (s *Service) run(ctx context.Context, job Job) error {
+	s.log.Info("composite job claimed", "roomSession", job.RoomSessionID, "job", job.ID)
+
 	files, err := s.waitForCaptures(ctx, job.RoomSessionID)
 	if err != nil {
 		return fmt.Errorf("wait for captures: %w", err)
 	}
+	s.log.Info("composite captures ready",
+		"roomSession", job.RoomSessionID, "files", len(files))
 	if len(files) == 0 {
 		s.log.Info("composite skipped — no captures", "roomSession", job.RoomSessionID)
 		return s.repo.SetStatus(ctx, job.ID, StatusComplete, "")
@@ -43,6 +47,11 @@ func (s *Service) run(ctx context.Context, job Job) error {
 	}
 
 	plan := buildPlan(files)
+	s.log.Info("composite plan",
+		"roomSession", job.RoomSessionID,
+		"cams", len(plan.cams), "screens", len(plan.screens), "audios", len(plan.audios),
+		"canvas", fmt.Sprintf("%dx%d", plan.canvasW, plan.canvasH),
+		"duration_ms", plan.durationMS())
 	if !plan.hasVideo() {
 		s.log.Info("composite skipped — no video tracks", "roomSession", job.RoomSessionID)
 		return s.repo.SetStatus(ctx, job.ID, StatusComplete, "")
@@ -54,16 +63,21 @@ func (s *Service) run(ctx context.Context, job Job) error {
 	}
 	defer os.RemoveAll(tmp)
 
+	s.log.Info("composite downloading inputs",
+		"roomSession", job.RoomSessionID, "count", len(plan.inputs))
 	if err := s.downloadInputs(ctx, plan, tmp); err != nil {
 		return fmt.Errorf("download inputs: %w", err)
 	}
 
 	outPath := filepath.Join(tmp, "composite.mp4")
+	s.log.Info("composite ffmpeg starting", "roomSession", job.RoomSessionID, "out", outPath)
 	if err := s.runFFmpeg(ctx, plan, outPath); err != nil {
 		return fmt.Errorf("ffmpeg: %w", err)
 	}
+	s.log.Info("composite ffmpeg done", "roomSession", job.RoomSessionID)
 
 	key := s.compositeKey(recSession.LiveKitRoom, recSession.ID.String())
+	s.log.Info("composite uploading", "roomSession", job.RoomSessionID, "key", key)
 	size, err := s.uploadResult(ctx, outPath, key)
 	if err != nil {
 		return fmt.Errorf("upload result: %w", err)
@@ -87,10 +101,17 @@ func (s *Service) run(ctx context.Context, job Job) error {
 // would render a truncated MP4.
 func (s *Service) waitForCaptures(ctx context.Context, roomSessionID uuid.UUID) ([]recording.File, error) {
 	deadline := time.Now().Add(captureReadyTimeout)
-	for {
+	for i := 0; ; i++ {
 		files, pending, err := s.gatherCaptureFiles(ctx, roomSessionID)
 		if err != nil {
 			return nil, err
+		}
+		if i == 0 || i%6 == 0 {
+			// Every ~30s of polling, surface progress so a stuck wait is
+			// obvious in the log without spamming every poll cycle.
+			s.log.Info("composite waiting for captures",
+				"roomSession", roomSessionID,
+				"ready", len(files), "still_pending", pending)
 		}
 		if !pending {
 			return files, nil

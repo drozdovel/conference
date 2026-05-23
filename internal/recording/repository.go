@@ -240,14 +240,18 @@ type EgressUpdate struct {
 }
 
 // ApplyEgressUpdate patches a file row from a LiveKit egress webhook. Empty
-// fields in the update are not overwritten.
+// fields in the update are not overwritten. Size and duration are cast to
+// bigint explicitly — without the cast Postgres infers the parameter type
+// from the `> 0` literal as int4 and pgx then fails to encode any int64 that
+// doesn't fit in 32 bits (which has been seen happen with a stray negative
+// duration from a misbehaving egress).
 func (r *Repository) ApplyEgressUpdate(ctx context.Context, egressID string, u EgressUpdate) error {
 	_, err := r.pool.Exec(ctx, `
 		UPDATE recording_files SET
 			status      = $2,
 			s3_key      = CASE WHEN $3 <> '' THEN $3 ELSE s3_key END,
-			size_bytes  = CASE WHEN $4 > 0 THEN $4 ELSE size_bytes END,
-			duration_ms = CASE WHEN $5 > 0 THEN $5 ELSE duration_ms END,
+			size_bytes  = CASE WHEN $4::bigint > 0 THEN $4::bigint ELSE size_bytes END,
+			duration_ms = CASE WHEN $5::bigint > 0 THEN $5::bigint ELSE duration_ms END,
 			started_at  = COALESCE($6, started_at),
 			ended_at    = COALESCE($7, ended_at)
 		WHERE egress_id = $1`,

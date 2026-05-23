@@ -131,6 +131,8 @@ func (s *Service) CaptureTrack(ctx context.Context, livekitRoom string, kind Fil
 		}
 		return fmt.Errorf("insert track file: %w", err)
 	}
+	s.log.Info("track captured", "room", livekitRoom, "track", trackSID,
+		"kind", kind, "egress", egressID, "session", session.ID)
 	return nil
 }
 
@@ -208,13 +210,22 @@ func (s *Service) HandleEgressInfo(ctx context.Context, info *livekit.EgressInfo
 
 // egressInfoToUpdate maps a LiveKit EgressInfo to the file-row patch it implies.
 // It is shared by the webhook handler and the reconciliation backstop.
+//
+// Size and duration are clamped to >=0: LiveKit egress has been observed to
+// report a negative Duration in some egress_ended races (≈ a clock skew on
+// the egress side computing ended_at − started_at). A negative value isn't
+// meaningful here and writing it would only confuse the UI later.
 func egressInfoToUpdate(info *livekit.EgressInfo) EgressUpdate {
 	update := EgressUpdate{Status: mapEgressStatus(info.GetStatus())}
 	if results := info.GetFileResults(); len(results) > 0 {
 		r := results[0]
 		update.S3Key = r.GetFilename()
-		update.SizeBytes = r.GetSize()
-		update.DurationMS = r.GetDuration() / int64(time.Millisecond) // ns -> ms
+		if size := r.GetSize(); size > 0 {
+			update.SizeBytes = size
+		}
+		if dur := r.GetDuration() / int64(time.Millisecond); dur > 0 {
+			update.DurationMS = dur
+		}
 		if r.GetStartedAt() > 0 {
 			t := time.Unix(0, r.GetStartedAt())
 			update.StartedAt = &t

@@ -146,8 +146,18 @@ func (s *Server) onTrackPublished(event *livekit.WebhookEvent) {
 	}
 	kind, ok := trackFileKind(track)
 	if !ok {
+		// Visibility for debugging the capture path: if a track arrives
+		// with a Source/Type we don't capture for, log it so we can see
+		// why a meeting's captures are missing.
+		s.log.Info("track_published skipped — unsupported source/type",
+			"room", room.GetName(), "track", track.GetSid(),
+			"type", track.GetType(), "source", track.GetSource(),
+			"identity", p.GetIdentity())
 		return
 	}
+	s.log.Info("track_published — dispatching capture",
+		"room", room.GetName(), "track", track.GetSid(),
+		"kind", kind, "identity", p.GetIdentity())
 	go s.captureTrackBackground(room.GetName(), kind, track.GetSid(),
 		p.GetIdentity(), p.GetName())
 }

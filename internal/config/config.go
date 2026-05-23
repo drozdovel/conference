@@ -40,6 +40,12 @@ type Config struct {
 // removed entirely.
 type RecordingConfig struct {
 	LiveCompositeEnabled bool
+	// CompositeFFmpegThreads caps how many threads libx264 + the filter
+	// graph use per render. ffmpeg defaults to "as many as it wants", which
+	// for an offline render means saturating every core for the few seconds
+	// the render takes — fine on a dedicated worker box, painful on a dev
+	// laptop or a shared host. 0 leaves ffmpeg's default (no -threads flag).
+	CompositeFFmpegThreads int
 }
 
 // LiveKitConfig holds SFU connection details.
@@ -138,7 +144,8 @@ func Load() (Config, error) {
 			ForcePathStyle: envBool("S3_FORCE_PATH_STYLE", false),
 		},
 		Recording: RecordingConfig{
-			LiveCompositeEnabled: envBool("RECORDING_LIVE_COMPOSITE_ENABLED", true),
+			LiveCompositeEnabled:   envBool("RECORDING_LIVE_COMPOSITE_ENABLED", true),
+			CompositeFFmpegThreads: envInt("FFMPEG_THREADS", 0),
 		},
 		// Provider-agnostic OpenAI-spec endpoint. The COMMON_* fallbacks let a
 		// single block of aggregator credentials be shared with the voice

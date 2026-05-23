@@ -98,7 +98,7 @@ func run(migrateOnly bool, log *slog.Logger) error {
 	// to ffmpeg too).
 	compositeSvc := composite.NewService(
 		composite.NewRepository(pool), recording.NewRepository(pool),
-		s3, cfg.S3.Prefix, "ffmpeg", log)
+		s3, cfg.S3.Prefix, "ffmpeg", cfg.Recording.CompositeFFmpegThreads, log)
 
 	// Transcription's composite-mode wait now also polls the offline render
 	// queue; without this, it gives up before ffmpeg finishes (the

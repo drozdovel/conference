@@ -32,21 +32,25 @@ const (
 // per-track captures the meeting produced and emits one composite MP4. It is
 // inert when no S3 backend or ffmpeg binary is configured.
 type Service struct {
-	repo       *Repository
-	recordings *recording.Repository
-	s3         *storage.S3
-	s3Prefix   string
-	ffmpeg     string
-	log        *slog.Logger
+	repo          *Repository
+	recordings    *recording.Repository
+	s3            *storage.S3
+	s3Prefix      string
+	ffmpeg        string
+	ffmpegThreads int
+	log           *slog.Logger
 }
 
 // NewService builds a composite Service. ffmpegPath may be empty (the service
 // then reports Enabled() false and the worker exits early); s3 may be nil for
-// the same reason.
-func NewService(repo *Repository, recordings *recording.Repository, s3 *storage.S3, s3Prefix, ffmpegPath string, log *slog.Logger) *Service {
+// the same reason. ffmpegThreads caps how many threads each render uses
+// (0 = ffmpeg default = saturate the box).
+func NewService(repo *Repository, recordings *recording.Repository, s3 *storage.S3, s3Prefix, ffmpegPath string, ffmpegThreads int, log *slog.Logger) *Service {
 	return &Service{
 		repo: repo, recordings: recordings,
-		s3: s3, s3Prefix: s3Prefix, ffmpeg: ffmpegPath, log: log,
+		s3: s3, s3Prefix: s3Prefix,
+		ffmpeg: ffmpegPath, ffmpegThreads: ffmpegThreads,
+		log: log,
 	}
 }
 

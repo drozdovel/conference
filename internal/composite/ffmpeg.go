@@ -7,6 +7,7 @@ import (
 	"math"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -169,6 +170,12 @@ func offsetFromOrigin(f recording.File, origin time.Time) int64 {
 // are the only useful diagnostic if a render goes wrong.
 func (s *Service) runFFmpeg(ctx context.Context, plan *renderPlan, out string) error {
 	args := []string{"-hide_banner", "-nostdin", "-y"}
+	// -threads applies globally to decoders + the encoder when placed
+	// before -i, so one knob caps the whole render. 0 leaves ffmpeg's
+	// default ("use all the cores you can").
+	if s.ffmpegThreads > 0 {
+		args = append(args, "-threads", strconv.Itoa(s.ffmpegThreads))
+	}
 	for _, in := range plan.inputs {
 		args = append(args, "-i", in.localPath)
 	}
@@ -191,6 +198,12 @@ func (s *Service) runFFmpeg(ctx context.Context, plan *renderPlan, out string) e
 	if plan.hasAudio() {
 		args = append(args, "-c:a", "aac", "-b:a", fmt.Sprintf("%dk", audioBitrateK))
 	}
+	// -t bounds the output duration as a belt-and-braces safety net on top
+	// of the color filter's d= — if any filter accidentally extends past
+	// the meeting end (overlay chains, amix=duration=longest interacting
+	// with bounded video) ffmpeg stops here regardless.
+	durationSec := float64(plan.totalMS) / 1000.0
+	args = append(args, "-t", fmt.Sprintf("%.3f", durationSec))
 	args = append(args, "-movflags", "+faststart", out)
 
 	cmd := exec.CommandContext(ctx, s.ffmpeg, args...)
@@ -218,9 +231,13 @@ func (s *Service) runFFmpeg(ctx context.Context, plan *renderPlan, out string) e
 func buildFilter(p *renderPlan) string {
 	var b strings.Builder
 
-	// Black canvas as the base layer. Duration follows ffmpeg's longest
-	// input by default once it's pulled into an overlay chain.
-	fmt.Fprintf(&b, "color=c=black:s=%dx%d:r=%d[base];", p.canvasW, p.canvasH, fpsOut)
+	// Black canvas as the base layer, bounded to the meeting's total
+	// duration. The color source is otherwise infinite — without d= it
+	// keeps generating frames after every overlay has ended and ffmpeg
+	// renders forever instead of stopping at the meeting end.
+	durationSec := float64(p.totalMS) / 1000.0
+	fmt.Fprintf(&b, "color=c=black:s=%dx%d:r=%d:d=%.3f[base];",
+		p.canvasW, p.canvasH, fpsOut, durationSec)
 
 	// Per-camera: tpad to the meeting start, scale to the grid cell, reset PTS.
 	positions := gridPositions(len(p.cams), p.canvasW, p.canvasH)

@@ -10,7 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-const companyColumns = `id, name, created_at, updated_at`
+const companyColumns = `id, name, summary_prompt, created_at, updated_at`
 
 // Repository is the PostgreSQL-backed store for companies.
 type Repository struct {
@@ -38,9 +38,20 @@ func (r *Repository) UpdateName(ctx context.Context, id uuid.UUID, name string) 
 	return scanCompanyOrNotFound(row)
 }
 
+// UpdateSummaryPrompt sets a company's AI-summary system prompt and returns the
+// refreshed row. The empty string explicitly clears the override; readers must
+// fall back to DefaultSummaryPrompt when it is empty.
+func (r *Repository) UpdateSummaryPrompt(ctx context.Context, id uuid.UUID, prompt string) (Company, error) {
+	row := r.pool.QueryRow(ctx, `
+		UPDATE companies SET summary_prompt = $2, updated_at = now()
+		WHERE id = $1
+		RETURNING `+companyColumns, id, prompt)
+	return scanCompanyOrNotFound(row)
+}
+
 func scanCompany(row scanner) (Company, error) {
 	var c Company
-	if err := row.Scan(&c.ID, &c.Name, &c.CreatedAt, &c.UpdatedAt); err != nil {
+	if err := row.Scan(&c.ID, &c.Name, &c.SummaryPrompt, &c.CreatedAt, &c.UpdatedAt); err != nil {
 		return Company{}, err
 	}
 	return c, nil

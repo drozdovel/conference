@@ -894,6 +894,33 @@ paths:
         '501':
           $ref: '#/components/responses/NotImplemented'
 
+  /admin/sessions/{sessionId}/summarize:
+    post:
+      tags: [Sessions]
+      summary: Сгенерировать резюме встречи
+      description: >
+        Запускает или перезапускает AI-резюме встречи в фоне. Расшифровка
+        должна уже быть завершена — резюме строится по ней.
+      parameters:
+        - name: sessionId
+          in: path
+          required: true
+          description: Идентификатор встречи.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '202':
+          description: Резюме запущено.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Message'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '501':
+          $ref: '#/components/responses/NotImplemented'
+
 components:
   securitySchemes:
     bearerAuth:
@@ -987,13 +1014,18 @@ components:
 
     Company:
       type: object
-      required: [id, name, createdAt, updatedAt]
+      required: [id, name, summaryPrompt, createdAt, updatedAt]
       properties:
         id:
           type: string
           format: uuid
         name:
           type: string
+        summaryPrompt:
+          type: string
+          description: >
+            Системный промпт для авторезюме встречи. Пустая строка означает,
+            что используется встроенный дефолт.
         createdAt:
           type: string
           format: date-time
@@ -1348,6 +1380,39 @@ components:
             $ref: '#/components/schemas/ChatMessage'
         transcript:
           $ref: '#/components/schemas/Transcript'
+        summary:
+          $ref: '#/components/schemas/Summary'
+
+    Summary:
+      type: object
+      description: Авто-резюме встречи.
+      required: [id, roomSessionId, status, model, prompt, content, createdAt, updatedAt]
+      properties:
+        id:
+          type: string
+          format: uuid
+        roomSessionId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [pending, processing, complete, failed]
+        model:
+          type: string
+        prompt:
+          type: string
+          description: Системный промпт, с которым было сгенерировано это резюме.
+        content:
+          type: string
+          description: Markdown-резюме. Пустая строка, когда расшифровка не содержала речи.
+        error:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
 
     ChatMessage:
       type: object
@@ -1535,10 +1600,15 @@ components:
 
     UpdateCompanyRequest:
       type: object
-      required: [name]
+      description: Частичное изменение компании; пропущенные поля не меняются.
       properties:
         name:
           type: string
+        summaryPrompt:
+          type: string
+          description: >
+            Системный промпт для авторезюме встречи. Пустая строка очищает
+            переопределение — резюме будет генерироваться по встроенному дефолту.
 
     CreateUserRequest:
       type: object

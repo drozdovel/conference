@@ -27,6 +27,7 @@ import (
 	"github.com/botassist/conference/internal/rooms"
 	"github.com/botassist/conference/internal/session"
 	"github.com/botassist/conference/internal/storage"
+	"github.com/botassist/conference/internal/summary"
 	"github.com/botassist/conference/internal/transcription"
 	"github.com/botassist/conference/internal/users"
 )
@@ -93,6 +94,18 @@ func run(migrateOnly, workerOnly bool, log *slog.Logger) error {
 		s3, cfg.S3.Prefix, transcriptionClient, scribeClient,
 		cfg.Transcription.CompositeMode(), cfg.Transcription.KeepAudio, log)
 
+	summaryClient := summary.NewClient(cfg.Summary)
+	if summaryClient == nil {
+		log.Warn("summary provider is not configured — meetings will not be summarized")
+	}
+	summarySvc := summary.NewService(
+		summary.NewRepository(pool), companiesSvc, roomsSvc, sessionSvc,
+		transcriptionSvc, summaryClient, log)
+
+	// Chain the summary enqueue onto transcript completion: every meeting that
+	// produces a transcript gets a summary job queued automatically.
+	transcriptionSvc.SetOnComplete(summarySvc.SummarizeRoomSession)
+
 	// Composite render worker: turns the per-track captures one meeting
 	// produced into a single MP4 (see internal/composite). ffmpeg is taken
 	// from PATH — same convention transcription uses (audio.go shells out
@@ -118,6 +131,7 @@ func run(migrateOnly, workerOnly bool, log *slog.Logger) error {
 		defer stop()
 		go compositeSvc.RunWorker(workerCtx)
 		go transcriptionSvc.RunWorker(workerCtx)
+		go summarySvc.RunWorker(workerCtx)
 
 		shutdown := make(chan os.Signal, 1)
 		signal.Notify(shutdown, syscall.SIGINT, syscall.SIGTERM)
@@ -128,7 +142,7 @@ func run(migrateOnly, workerOnly bool, log *slog.Logger) error {
 
 	server := api.NewServer(
 		cfg, companiesSvc, usersSvc, roomsSvc, recordingSvc, sessionSvc,
-		transcriptionSvc, compositeSvc, apiTokensSvc, lobbySvc, lkClient, s3, ratelimit.New(pool),
+		transcriptionSvc, compositeSvc, summarySvc, apiTokensSvc, lobbySvc, lkClient, s3, ratelimit.New(pool),
 		func(r *http.Request) error {
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			defer cancel()
@@ -144,6 +158,7 @@ func run(migrateOnly, workerOnly bool, log *slog.Logger) error {
 	go server.RunMaintenance(maintCtx)
 	go transcriptionSvc.RunWorker(maintCtx)
 	go compositeSvc.RunWorker(maintCtx)
+	go summarySvc.RunWorker(maintCtx)
 
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddr,

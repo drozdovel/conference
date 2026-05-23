@@ -30,6 +30,7 @@ type Config struct {
 	S3            S3Config
 	Recording     RecordingConfig
 	Transcription TranscriptionConfig
+	Summary       SummaryConfig
 }
 
 // RecordingConfig toggles the recording pipeline paths. The legacy live
@@ -112,6 +113,22 @@ type TranscriptionConfig struct {
 // ("composite") mode rather than per-participant ("tracks") mode.
 func (t TranscriptionConfig) CompositeMode() bool { return t.Mode == "composite" }
 
+// SummaryConfig holds the post-meeting AI-summary provider. It talks to any
+// OpenAI-spec POST /chat/completions endpoint (OpenAI, an aggregator/router, a
+// self-hosted vLLM, …), so the provider is selected purely through these env
+// vars. Summarization stays disabled while it is unset.
+type SummaryConfig struct {
+	BaseURL string
+	APIKey  string
+	Model   string
+	// MaxInputChars caps how much transcript text the worker sends to the
+	// model. The transcript is truncated, never split — a meeting longer than
+	// this loses its tail rather than billing for multiple requests. Defaults
+	// to ~60k characters, which fits comfortably inside the context window of
+	// every model we care about while leaving room for the prompt + output.
+	MaxInputChars int
+}
+
 // Load reads .env (if present) and resolves configuration, failing fast on
 // missing required values.
 func Load() (Config, error) {
@@ -167,6 +184,15 @@ func Load() (Config, error) {
 			ScribeBaseURL: envAny("https://elevenlabs.botamin-proxy.ru", "ELEVENLABS_API_BASE", "ELEVENLABS_BASE_URL"),
 			ScribeAPIKey:  env("ELEVENLABS_API_KEY", ""),
 			ScribeModel:   env("ELEVENLABS_TRANSCRIBE_MODEL", "scribe_v1"),
+		},
+		// Post-meeting AI summary. Uses the same OpenAI-spec chat-completions
+		// pattern as transcription does for /audio/transcriptions; the COMMON_*
+		// fallbacks let one aggregator credential serve both jobs.
+		Summary: SummaryConfig{
+			BaseURL:       envAny("", "SUMMARY_BASE_URL", "COMMON_BASE_URL"),
+			APIKey:        envAny("", "SUMMARY_API_KEY", "COMMON_API_KEY"),
+			Model:         env("SUMMARY_MODEL", "qwen/qwen3-30b-a3b"),
+			MaxInputChars: envInt("SUMMARY_MAX_INPUT_CHARS", 60000),
 		},
 	}
 

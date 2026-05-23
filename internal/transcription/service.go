@@ -56,8 +56,16 @@ type Service struct {
 	composite        bool
 	keepAudio        bool
 	compositePending CompositePendingFunc
+	onComplete       OnCompleteFunc
 	log              *slog.Logger
 }
+
+// OnCompleteFunc is invoked when a transcript reaches StatusComplete. It is
+// used to enqueue downstream post-transcription work (currently AI
+// summarization) without baking that dependency into the transcription
+// package. Best-effort: a returned error is logged, never surfaced as a job
+// failure — the transcript itself succeeded.
+type OnCompleteFunc func(ctx context.Context, roomSessionID uuid.UUID) error
 
 // CompositePendingFunc reports whether an offline composite render is still
 // in flight for a meeting. The transcription "composite" mode uses it so it
@@ -91,6 +99,26 @@ func NewService(repo *Repository, recordings *recording.Repository, sessions *se
 // only looking at recording_files (the legacy live-composite signal).
 func (s *Service) SetCompositePendingCheck(fn CompositePendingFunc) {
 	s.compositePending = fn
+}
+
+// SetOnComplete registers a callback fired whenever a transcript reaches
+// StatusComplete. Used by main to chain in the summary worker; nil-safe.
+func (s *Service) SetOnComplete(fn OnCompleteFunc) { s.onComplete = fn }
+
+// markComplete sets a transcript's status to complete and fires the
+// post-transcription hook (currently the summary enqueue). The hook is
+// best-effort: a failure is logged, never surfaced as a transcription failure.
+func (s *Service) markComplete(ctx context.Context, transcript Transcript) error {
+	if err := s.repo.SetStatus(ctx, transcript.ID, StatusComplete, ""); err != nil {
+		return err
+	}
+	if s.onComplete != nil {
+		if err := s.onComplete(context.Background(), transcript.RoomSessionID); err != nil {
+			s.log.Warn("post-transcription hook failed",
+				"err", err, "roomSession", transcript.RoomSessionID)
+		}
+	}
+	return nil
 }
 
 // Enabled reports whether transcription can run: storage plus the provider for
@@ -213,7 +241,7 @@ func (s *Service) runTracks(ctx context.Context, transcript Transcript) error {
 	if len(tracks) == 0 {
 		s.log.Info("transcription skipped — no participant audio",
 			"roomSession", transcript.RoomSessionID)
-		if err := s.repo.SetStatus(ctx, transcript.ID, StatusComplete, ""); err != nil {
+		if err := s.markComplete(ctx, transcript); err != nil {
 			return fmt.Errorf("finalize empty transcript: %w", err)
 		}
 		return nil
@@ -229,7 +257,7 @@ func (s *Service) runTracks(ctx context.Context, transcript Transcript) error {
 		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, "could not store transcript")
 		return fmt.Errorf("store segments: %w", err)
 	}
-	if err := s.repo.SetStatus(ctx, transcript.ID, StatusComplete, ""); err != nil {
+	if err := s.markComplete(ctx, transcript); err != nil {
 		return fmt.Errorf("finalize transcript: %w", err)
 	}
 	s.log.Info("transcription complete", "roomSession", transcript.RoomSessionID,
@@ -258,7 +286,7 @@ func (s *Service) runComposite(ctx context.Context, transcript Transcript) error
 	if key == "" {
 		s.log.Info("transcription skipped — no composite video",
 			"roomSession", transcript.RoomSessionID)
-		if err := s.repo.SetStatus(ctx, transcript.ID, StatusComplete, ""); err != nil {
+		if err := s.markComplete(ctx, transcript); err != nil {
 			return fmt.Errorf("finalize empty transcript: %w", err)
 		}
 		return nil
@@ -285,7 +313,7 @@ func (s *Service) runComposite(ctx context.Context, transcript Transcript) error
 		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, "could not store transcript")
 		return fmt.Errorf("store segments: %w", err)
 	}
-	if err := s.repo.SetStatus(ctx, transcript.ID, StatusComplete, ""); err != nil {
+	if err := s.markComplete(ctx, transcript); err != nil {
 		return fmt.Errorf("finalize transcript: %w", err)
 	}
 	s.log.Info("transcription complete (composite)",

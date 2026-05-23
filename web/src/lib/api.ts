@@ -136,8 +136,8 @@ export const api = {
 
   // --- company & team ---
   getCompany: () => request<Company>('/admin/company', { auth: true }),
-  updateCompany: (name: string) =>
-    request<Company>('/admin/company', { method: 'PATCH', body: { name }, auth: true }),
+  updateCompany: (body: { name?: string; summaryPrompt?: string }) =>
+    request<Company>('/admin/company', { method: 'PATCH', body, auth: true }),
   listUsers: () => request<User[]>('/admin/users', { auth: true }),
   createUser: (body: CreateUserInput) =>
     request<User>('/admin/users', { method: 'POST', body, auth: true }),
@@ -222,6 +222,11 @@ export const api = {
     request<void>(`/admin/sessions/${sessionId}`, { method: 'DELETE', auth: true }),
   transcribeSession: (sessionId: string) =>
     request<{ message: string }>(`/admin/sessions/${sessionId}/transcribe`, {
+      method: 'POST',
+      auth: true,
+    }),
+  summarizeSession: (sessionId: string) =>
+    request<{ message: string }>(`/admin/sessions/${sessionId}/summarize`, {
       method: 'POST',
       auth: true,
     }),

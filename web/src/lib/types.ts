@@ -8,6 +8,9 @@ export type UserRole = 'admin' | 'member'
 export interface Company {
   id: string
   name: string
+  /** summaryPrompt is the system prompt used for AI meeting summaries. An
+   *  empty string falls back to the server's default prompt. */
+  summaryPrompt: string
   createdAt: string
   updatedAt: string
 }
@@ -334,11 +337,27 @@ export interface CompositeJob {
   updatedAt: string
 }
 
+export type SummaryStatus = 'pending' | 'processing' | 'complete' | 'failed'
+
+/** MeetingSummary is the AI-generated Markdown summary of one meeting. */
+export interface MeetingSummary {
+  id: string
+  roomSessionId: string
+  status: SummaryStatus
+  model: string
+  prompt: string
+  content: string
+  error?: string
+  createdAt: string
+  updatedAt: string
+}
+
 /** SessionDetail is one meeting session with everything it produced. */
 export interface SessionDetail {
   session: MeetingSession
   recordings: RecordingSession[]
   chat: ChatMessage[]
   transcript?: Transcript
+  summary?: MeetingSummary
   compositeJob?: CompositeJob
 }

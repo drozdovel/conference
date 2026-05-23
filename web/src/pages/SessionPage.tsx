@@ -9,6 +9,7 @@ import { PageSpinner, Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SessionVideo } from '@/components/session/SessionVideo'
 import { SessionInfo } from '@/components/session/SessionInfo'
+import { SessionSummary } from '@/components/session/SessionSummary'
 import { SessionTranscript } from '@/components/session/SessionTranscript'
 import { SessionChat } from '@/components/session/SessionChat'
 
@@ -23,6 +24,7 @@ export function SessionPage() {
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
   const [transcribing, setTranscribing] = useState(false)
+  const [summarizing, setSummarizing] = useState(false)
   const [deleting, setDeleting] = useState(false)
 
   const load = useCallback(async () => {
@@ -43,16 +45,19 @@ export function SessionPage() {
     void load()
   }, [load])
 
-  // While a transcript or composite render is still in flight, poll until it
-  // settles — the UI shows a "processing" placeholder during that window and
-  // needs to know when to swap it for the real artifact.
+  // While a transcript, composite render or summary is still in flight, poll
+  // until it settles — the UI shows a "processing" placeholder during that
+  // window and needs to know when to swap it for the real artifact.
   const transcriptStatus = detail?.transcript?.status
   const compositeStatus = detail?.compositeJob?.status
+  const summaryStatus = detail?.summary?.status
   const pending =
     transcriptStatus === 'pending' ||
     transcriptStatus === 'processing' ||
     compositeStatus === 'pending' ||
-    compositeStatus === 'processing'
+    compositeStatus === 'processing' ||
+    summaryStatus === 'pending' ||
+    summaryStatus === 'processing'
   useEffect(() => {
     if (!pending) return
     const timer = setInterval(() => void load(), POLL_MS)
@@ -97,6 +102,24 @@ export function SessionPage() {
       }
     } finally {
       setTranscribing(false)
+    }
+  }
+
+  async function summarize() {
+    if (summarizing) return
+    setSummarizing(true)
+    try {
+      await api.summarizeSession(sessionId)
+      toast.success('Резюме запущено')
+      await load()
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 501) {
+        toast.error('Резюме не настроено на сервере')
+      } else {
+        toast.error(err instanceof Error ? err.message : 'Не удалось запустить резюме')
+      }
+    } finally {
+      setSummarizing(false)
     }
   }
 
@@ -161,6 +184,15 @@ export function SessionPage() {
       <div className="grid gap-5 lg:grid-cols-[1.6fr_1fr]">
         <SessionVideo file={compositeVideo} compositeJob={detail.compositeJob} />
         <SessionInfo detail={detail} onSaveLabel={saveLabel} />
+      </div>
+
+      <div className="mt-6">
+        <SessionSummary
+          summary={detail.summary}
+          transcriptStatus={detail.transcript?.status}
+          summarizing={summarizing}
+          onSummarize={summarize}
+        />
       </div>
 
       <div className="mt-8">

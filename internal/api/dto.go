@@ -40,8 +40,12 @@ type accountResponse struct {
 
 // --- company & team ---
 
+// updateCompanyRequest carries a partial update to the caller's company.
+// A nil field is left unchanged; SummaryPrompt may be an empty string to clear
+// the override (the worker then falls back to the package default).
 type updateCompanyRequest struct {
-	Name string `json:"name"`
+	Name          *string `json:"name"`
+	SummaryPrompt *string `json:"summaryPrompt"`
 }
 
 // createUserRequest adds a user to the caller's company.

@@ -11,6 +11,11 @@ import (
 const (
 	minNameLength = 2
 	maxNameLength = 120
+
+	// maxSummaryPromptLength bounds the company-editable AI summary prompt.
+	// Generous enough for a few-paragraph system message but well under any
+	// model's context window so the worker never crops it.
+	maxSummaryPromptLength = 8000
 )
 
 // Service holds company business logic.
@@ -35,6 +40,25 @@ func (s *Service) Rename(ctx context.Context, id uuid.UUID, name string) (Compan
 		return Company{}, err
 	}
 	return s.repo.UpdateName(ctx, id, clean)
+}
+
+// SetSummaryPrompt sets a company's AI-summary system prompt. An empty value
+// clears the override and falls back to DefaultSummaryPrompt at use time.
+func (s *Service) SetSummaryPrompt(ctx context.Context, id uuid.UUID, prompt string) (Company, error) {
+	clean := strings.TrimSpace(prompt)
+	if len([]rune(clean)) > maxSummaryPromptLength {
+		return Company{}, fmt.Errorf("%w: summary prompt must be at most %d characters", ErrValidation, maxSummaryPromptLength)
+	}
+	return s.repo.UpdateSummaryPrompt(ctx, id, clean)
+}
+
+// ResolveSummaryPrompt returns the prompt the worker should send to the AI: the
+// company's override when set, otherwise the package default.
+func (c Company) ResolveSummaryPrompt() string {
+	if strings.TrimSpace(c.SummaryPrompt) != "" {
+		return c.SummaryPrompt
+	}
+	return DefaultSummaryPrompt
 }
 
 // ValidateName trims and length-checks a company name, returning the cleaned

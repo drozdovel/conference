@@ -19,6 +19,7 @@ import (
 	"github.com/botassist/conference/internal/rooms"
 	"github.com/botassist/conference/internal/session"
 	"github.com/botassist/conference/internal/storage"
+	"github.com/botassist/conference/internal/summary"
 	"github.com/botassist/conference/internal/transcription"
 	"github.com/botassist/conference/internal/users"
 	"github.com/go-chi/chi/v5"
@@ -37,6 +38,7 @@ type Server struct {
 	sessions      *session.Service
 	transcription *transcription.Service
 	composite     *composite.Service
+	summary       *summary.Service
 	apitokens     *apitokens.Service
 	lobby         *lobby.Service
 	lk            *lk.Client
@@ -58,6 +60,7 @@ func NewServer(
 	sessionSvc *session.Service,
 	transcriptionSvc *transcription.Service,
 	compositeSvc *composite.Service,
+	summarySvc *summary.Service,
 	apiTokensSvc *apitokens.Service,
 	lobbySvc *lobby.Service,
 	client *lk.Client,
@@ -75,6 +78,7 @@ func NewServer(
 		sessions:      sessionSvc,
 		transcription: transcriptionSvc,
 		composite:     compositeSvc,
+		summary:       summarySvc,
 		apitokens:     apiTokensSvc,
 		lobby:         lobbySvc,
 		lk:            client,
@@ -212,6 +216,7 @@ func (s *Server) Handler() http.Handler {
 			r.Patch("/sessions/{sessionId}", s.handleUpdateSession)
 			r.Delete("/sessions/{sessionId}", s.handleDeleteSession)
 			r.Post("/sessions/{sessionId}/transcribe", s.handleTranscribeSession)
+			r.Post("/sessions/{sessionId}/summarize", s.handleSummarizeSession)
 		})
 	})
 

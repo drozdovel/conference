@@ -5,24 +5,26 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/botassist/conference/internal/composite"
 	"github.com/botassist/conference/internal/recording"
 	"github.com/botassist/conference/internal/rooms"
-	"github.com/botassist/conference/internal/composite"
 	"github.com/botassist/conference/internal/session"
+	"github.com/botassist/conference/internal/summary"
 	"github.com/botassist/conference/internal/transcription"
 	"github.com/google/uuid"
 )
 
 // sessionDetailResponse is one meeting session with everything it produced:
-// its recordings, its in-room chat, (when available) its transcript and the
-// status of the offline composite render — surfaced so the UI can show a
-// "processing" placeholder while the render is still in flight.
+// its recordings, its in-room chat, (when available) its transcript, AI
+// summary and the status of the offline composite render — surfaced so the
+// UI can show a "processing" placeholder while the render is still in flight.
 type sessionDetailResponse struct {
-	Session       session.Session           `json:"session"`
-	Recordings    []recording.Session       `json:"recordings"`
-	Chat          []session.ChatMessage     `json:"chat"`
-	Transcript    *transcription.Transcript `json:"transcript,omitempty"`
-	CompositeJob  *composite.Job            `json:"compositeJob,omitempty"`
+	Session      session.Session           `json:"session"`
+	Recordings   []recording.Session       `json:"recordings"`
+	Chat         []session.ChatMessage     `json:"chat"`
+	Transcript   *transcription.Transcript `json:"transcript,omitempty"`
+	Summary      *summary.Summary          `json:"summary,omitempty"`
+	CompositeJob *composite.Job            `json:"compositeJob,omitempty"`
 }
 
 // parseSessionFilter parses the status, free-text search, started-at range,
@@ -195,6 +197,16 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("session transcript", "err", err, "session", id)
 	}
 
+	sum, err := s.summary.ByRoomSession(r.Context(), id)
+	switch {
+	case err == nil:
+		resp.Summary = &sum
+	case errors.Is(err, summary.ErrNotFound):
+		// No summary yet — leave it nil.
+	default:
+		s.log.Error("session summary", "err", err, "session", id)
+	}
+
 	job, err := s.composite.ByRoomSession(r.Context(), id)
 	switch {
 	case err == nil:
@@ -341,6 +353,42 @@ func (s *Server) handleUpdateHostSession(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
+}
+
+// handleSummarizeSession kicks off (or re-runs) AI summarization for a meeting
+// session in the background. The session must already have a complete
+// transcript — the summary worker reads from it.
+func (s *Server) handleSummarizeSession(w http.ResponseWriter, r *http.Request) {
+	if !s.summary.Enabled() {
+		writeError(w, http.StatusNotImplemented,
+			"summary is not configured — set the summary provider in the backend env")
+		return
+	}
+	id, ok := uuidParam(w, r, "sessionId")
+	if !ok {
+		return
+	}
+
+	sess, err := s.sessions.ByID(r.Context(), id)
+	if errors.Is(err, session.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "session not found")
+		return
+	}
+	if err != nil {
+		s.log.Error("get session", "err", err, "session", id)
+		writeError(w, http.StatusInternalServerError, "could not load session")
+		return
+	}
+	if !s.ensureRoomInCompany(w, r, sess.RoomID, "session not found") {
+		return
+	}
+
+	if err := s.summary.SummarizeRoomSession(r.Context(), id); err != nil {
+		s.log.Error("enqueue summary", "err", err, "session", id)
+		writeError(w, http.StatusInternalServerError, "could not start summary")
+		return
+	}
+	writeJSON(w, http.StatusAccepted, messageResponse{Message: "summary started"})
 }
 
 // handleTranscribeSession kicks off (or re-runs) transcription for a meeting

@@ -5,7 +5,7 @@ import {
   useTracks,
 } from '@livekit/components-react'
 import type { TrackReferenceOrPlaceholder } from '@livekit/components-react'
-import { ScreenSharePresets, Track } from 'livekit-client'
+import { ScreenSharePresets, Track, VideoPresets } from 'livekit-client'
 import { ChevronLeft, ChevronRight, Circle } from 'lucide-react'
 import type { JoinResponse } from '@/lib/types'
 import { cn } from '@/lib/utils'
@@ -27,10 +27,24 @@ interface Props {
   onLeave: () => void
 }
 
+// Recording quality lives or dies by what the publisher sends. Track egress
+// can only subscribe to layers the SFU is actually publishing, and it has no
+// API to request a specific simulcast layer — it takes whatever is forwarded.
+//
+// With dynacast=true the SFU shuts off simulcast layers no live subscriber
+// is watching; an egress subscriber doesn't signal a quality preference, so
+// the high layer disappears and the egress writes the low layer (~170 kbps,
+// looks like 360p upscaled to the 1080p canvas).
+//
+// Pin camera publishing to 720p high (videoEncoding) and turn dynacast OFF so
+// that layer is always pumped — adaptiveStream stays on for live viewers, so
+// poor-network clients still get downgraded layers. Screen-share stays at
+// 1080p30 as before.
 const roomOptions = {
   adaptiveStream: true,
-  dynacast: true,
+  dynacast: false,
   publishDefaults: {
+    videoEncoding: VideoPresets.h720.encoding,
     screenShareEncoding: ScreenSharePresets.h1080fps30.encoding,
   },
 }

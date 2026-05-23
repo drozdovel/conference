@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Download, FileVideo } from 'lucide-react'
 import { api } from '@/lib/api'
-import type { RecordingFile } from '@/lib/types'
+import type { CompositeJob, RecordingFile } from '@/lib/types'
 import { cn } from '@/lib/utils'
 import { buttonVariants } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
@@ -9,10 +9,14 @@ import { Spinner } from '@/components/ui/spinner'
 interface Props {
   /** The completed composite-video file, or undefined when none was captured. */
   file?: RecordingFile
+  /** The offline-render job, when one was queued for this meeting. The UI
+   * shows a "processing" state while it's pending/processing and only falls
+   * back to "no video" when there's neither a file nor a job. */
+  compositeJob?: CompositeJob
 }
 
 /** SessionVideo presigns and plays a meeting's composite recording. */
-export function SessionVideo({ file }: Props) {
+export function SessionVideo({ file, compositeJob }: Props) {
   const [url, setUrl] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
 
@@ -31,6 +35,26 @@ export function SessionVideo({ file }: Props) {
   }, [file])
 
   if (!file) {
+    const status = compositeJob?.status
+    if (status === 'pending' || status === 'processing') {
+      return (
+        <Placeholder>
+          <Spinner />
+          <span>Запись обрабатывается…</span>
+          <span className="text-xs">Готовое видео появится здесь по окончании рендера.</span>
+        </Placeholder>
+      )
+    }
+    if (status === 'failed') {
+      return (
+        <Placeholder>
+          <span className="text-destructive">Не удалось собрать запись.</span>
+          {compositeJob?.error ? (
+            <span className="text-xs">{compositeJob.error}</span>
+          ) : null}
+        </Placeholder>
+      )
+    }
     return (
       <Placeholder>
         <FileVideo className="h-6 w-6" />

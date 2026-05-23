@@ -49,9 +49,6 @@ export function SessionTranscript({
             <span className="text-sm text-muted-foreground">Ещё не расшифровано</span>
           )}
           {processing ? <Spinner className="text-muted-foreground" /> : null}
-          {transcript?.model ? (
-            <span className="text-xs text-muted-foreground">{transcript.model}</span>
-          ) : null}
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {transcript && hasSegments ? (
@@ -84,24 +81,28 @@ export function SessionTranscript({
           {processing ? 'Идёт расшифровка…' : 'В этой встрече не обнаружено речи.'}
         </p>
       ) : (
-        <ul className="flex flex-col">
-          {transcript.segments.map((seg) => (
-            <li
-              key={seg.id}
-              className="flex gap-3 border-b border-border/60 py-2.5 text-sm last:border-0"
-            >
-              <span className="shrink-0 pt-0.5 font-mono text-xs tabular-nums text-muted-foreground">
-                {formatClock(seg.startMs)}
-              </span>
-              <p className="min-w-0 break-words leading-relaxed text-foreground">
-                <span className="font-medium">
-                  {seg.name || seg.identity || 'Неизвестно'}:
-                </span>{' '}
-                {seg.text}
-              </p>
-            </li>
-          ))}
-        </ul>
+        // Cap the transcript block; long meetings produce hundreds of
+        // segments and dumping them all inline blows out the page layout.
+        <div className="max-h-[28rem] overflow-y-auto rounded-md border border-border/60 bg-card/30 p-3">
+          <ul className="flex flex-col">
+            {transcript.segments.map((seg) => (
+              <li
+                key={seg.id}
+                className="flex gap-3 border-b border-border/60 py-2.5 text-sm last:border-0"
+              >
+                <span className="shrink-0 pt-0.5 font-mono text-xs tabular-nums text-muted-foreground">
+                  {formatClock(seg.startMs)}
+                </span>
+                <p className="min-w-0 break-words leading-relaxed text-foreground">
+                  <span className="font-medium">
+                    {seg.name || seg.identity || 'Неизвестно'}:
+                  </span>{' '}
+                  {seg.text}
+                </p>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </div>
   )

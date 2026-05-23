@@ -7,18 +7,22 @@ import (
 
 	"github.com/botassist/conference/internal/recording"
 	"github.com/botassist/conference/internal/rooms"
+	"github.com/botassist/conference/internal/composite"
 	"github.com/botassist/conference/internal/session"
 	"github.com/botassist/conference/internal/transcription"
 	"github.com/google/uuid"
 )
 
 // sessionDetailResponse is one meeting session with everything it produced:
-// its recordings, its in-room chat and (when available) its transcript.
+// its recordings, its in-room chat, (when available) its transcript and the
+// status of the offline composite render — surfaced so the UI can show a
+// "processing" placeholder while the render is still in flight.
 type sessionDetailResponse struct {
-	Session    session.Session           `json:"session"`
-	Recordings []recording.Session       `json:"recordings"`
-	Chat       []session.ChatMessage     `json:"chat"`
-	Transcript *transcription.Transcript `json:"transcript,omitempty"`
+	Session       session.Session           `json:"session"`
+	Recordings    []recording.Session       `json:"recordings"`
+	Chat          []session.ChatMessage     `json:"chat"`
+	Transcript    *transcription.Transcript `json:"transcript,omitempty"`
+	CompositeJob  *composite.Job            `json:"compositeJob,omitempty"`
 }
 
 // parseSessionFilter parses the status, free-text search, started-at range,
@@ -189,6 +193,16 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		// No transcript yet — leave it nil.
 	default:
 		s.log.Error("session transcript", "err", err, "session", id)
+	}
+
+	job, err := s.composite.ByRoomSession(r.Context(), id)
+	switch {
+	case err == nil:
+		resp.CompositeJob = &job
+	case errors.Is(err, composite.ErrNotFound):
+		// No render job — meeting never recorded, or live composite path.
+	default:
+		s.log.Error("session composite job", "err", err, "session", id)
 	}
 
 	writeJSON(w, http.StatusOK, resp)

@@ -320,10 +320,25 @@ export interface Transcript {
   segments: TranscriptSegment[]
 }
 
+export type CompositeJobStatus = 'pending' | 'processing' | 'complete' | 'failed'
+
+/** CompositeJob is the offline-composite render task for a meeting. The UI
+ * surfaces a "processing" placeholder while it's still pending or processing
+ * — the composite_video file only lands once the render finishes. */
+export interface CompositeJob {
+  id: string
+  roomSessionId: string
+  status: CompositeJobStatus
+  error?: string
+  createdAt: string
+  updatedAt: string
+}
+
 /** SessionDetail is one meeting session with everything it produced. */
 export interface SessionDetail {
   session: MeetingSession
   recordings: RecordingSession[]
   chat: ChatMessage[]
   transcript?: Transcript
+  compositeJob?: CompositeJob
 }

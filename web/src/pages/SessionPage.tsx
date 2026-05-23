@@ -43,13 +43,21 @@ export function SessionPage() {
     void load()
   }, [load])
 
-  // While a transcript is still being generated, poll until it settles.
-  const status = detail?.transcript?.status
+  // While a transcript or composite render is still in flight, poll until it
+  // settles — the UI shows a "processing" placeholder during that window and
+  // needs to know when to swap it for the real artifact.
+  const transcriptStatus = detail?.transcript?.status
+  const compositeStatus = detail?.compositeJob?.status
+  const pending =
+    transcriptStatus === 'pending' ||
+    transcriptStatus === 'processing' ||
+    compositeStatus === 'pending' ||
+    compositeStatus === 'processing'
   useEffect(() => {
-    if (status !== 'pending' && status !== 'processing') return
+    if (!pending) return
     const timer = setInterval(() => void load(), POLL_MS)
     return () => clearInterval(timer)
-  }, [status, load])
+  }, [pending, load])
 
   const compositeVideo = useMemo(
     () =>
@@ -151,7 +159,7 @@ export function SessionPage() {
       </div>
 
       <div className="grid gap-5 lg:grid-cols-[1.6fr_1fr]">
-        <SessionVideo file={compositeVideo} />
+        <SessionVideo file={compositeVideo} compositeJob={detail.compositeJob} />
         <SessionInfo detail={detail} onSaveLabel={saveLabel} />
       </div>
 

@@ -1,0 +1,87 @@
+# Recording stack for the dedicated M2 box (10.13.13.2 over WireGuard).
+#
+# M2 runs only the recording pipeline — it has no SFU, no API, no UI. It holds:
+#   livekit-egress    one egress instance dedicated to track-egress captures
+#                     (no live composite). LiveKit dispatches track jobs from
+#                     the SFU on M1 via Redis on M1; egress writes the raw
+#                     per-track files straight to Yandex S3.
+#   meet-worker       the conference binary in --worker mode: claims composite
+#                     render jobs from the composite_jobs queue, downloads the
+#                     captured tracks, runs ffmpeg, uploads the composite MP4,
+#                     and runs the transcription worker too.
+#
+# Both reach M1's Postgres + Redis + LiveKit signaling over the WireGuard
+# tunnel (10.13.13.1). M1 publishes those ports bound to its WG IP only — see
+# deploy/wireguard/README.md and the matching docker-compose changes on M1.
+#
+# Secrets are interpolated from .env (mirrors the M1 .env layout for the keys
+# we use). NEVER commit .env.
+name: conference-recording
+
+services:
+  egress:
+    image: livekit/egress:${EGRESS_VERSION:-v1.12.0}
+    restart: unless-stopped
+    cap_add:
+      - SYS_ADMIN            # headless-Chrome sandbox (unused by track egress
+                             # but the upstream image expects it on start)
+    shm_size: 512m           # track egress doesn't need the big Chrome shm
+                             # the room-composite path used, but a modest
+                             # shm keeps egress happy.
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 4g
+    environment:
+      EGRESS_CONFIG_BODY: |
+        redis:
+          address: 10.13.13.1:6379
+          password: ${REDIS_PASSWORD}
+        api_key: ${LIVEKIT_API_KEY}
+        api_secret: ${LIVEKIT_API_SECRET}
+        ws_url: ws://10.13.13.1:7880
+        insecure: true
+        # No room_composite jobs here — only track egress, which has a
+        # negligible CPU cost. Pinning a low cost lets one egress instance
+        # absorb many simultaneous track-egress requests at once.
+        cpu_cost:
+          track_cpu_cost: 0.2
+        logging:
+          level: info
+
+  meet-worker:
+    image: ${MEET_IMAGE:-meet:local}
+    restart: unless-stopped
+    command: ["-worker"]
+    environment:
+      DATABASE_URL: postgres://postgres:${PG_PASSWORD}@10.13.13.1:5432/postgres?sslmode=disable
+      DATABASE_MAX_CONNS: "10"
+      # The worker doesn't serve HTTP, but config.Load still validates these:
+      JWT_SECRET: ${JWT_SECRET}
+      LIVEKIT_API_URL: http://10.13.13.1:7880
+      LIVEKIT_WS_URL: ws://10.13.13.1:7880
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      # S3 — same Yandex bucket the rest of the stack writes to.
+      S3_ENDPOINT_URL: https://storage.yandexcloud.net
+      S3_REGION: ru-central1
+      S3_BUCKET: ${S3_BUCKET}
+      S3_PREFIX: ${S3_PREFIX:-record/}
+      S3_FORCE_PATH_STYLE: "true"
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      # Transcription provider — also runs on this box.
+      TRANSCRIPTION_BASE_URL: ${TRANSCRIPTION_BASE_URL}
+      TRANSCRIPTION_API_KEY: ${TRANSCRIPTION_API_KEY}
+      TRANSCRIPTION_MODEL: ${TRANSCRIPTION_MODEL:-openai/whisper-1}
+      TRANSCRIPTION_MODE: ${TRANSCRIPTION_MODE:-composite}
+      ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY}
+      # Render knobs.
+      FFMPEG_THREADS: "6"
+      RECORDING_KEEP_TRACK_CAPTURES: "false"
+    deploy:
+      resources:
+        limits:
+          cpus: "6.0"
+          memory: 4g

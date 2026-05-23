@@ -33,18 +33,19 @@ import (
 
 func main() {
 	migrateOnly := flag.Bool("migrate", false, "apply database migrations and exit")
+	workerOnly := flag.Bool("worker", false, "run only the background workers (no HTTP server, no maintenance) — for a dedicated recording-render box")
 	flag.Parse()
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
 
-	if err := run(*migrateOnly, log); err != nil {
+	if err := run(*migrateOnly, *workerOnly, log); err != nil {
 		log.Error("fatal", "err", err)
 		os.Exit(1)
 	}
 }
 
-func run(migrateOnly bool, log *slog.Logger) error {
+func run(migrateOnly, workerOnly bool, log *slog.Logger) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
@@ -106,6 +107,24 @@ func run(migrateOnly bool, log *slog.Logger) error {
 	// queue; without this, it gives up before ffmpeg finishes (the
 	// composite_video file row is only written at the end of a render).
 	transcriptionSvc.SetCompositePendingCheck(compositeSvc.IsPending)
+
+	// Worker-only mode: skip the HTTP server and the SFU-aware maintenance
+	// loop entirely. The dedicated recording box pulls jobs from the same
+	// composite_jobs / transcripts queues over the WG tunnel and never needs
+	// to serve the API or manage room state.
+	if workerOnly {
+		log.Info("running in worker-only mode — no HTTP, no maintenance")
+		workerCtx, stop := context.WithCancel(context.Background())
+		defer stop()
+		go compositeSvc.RunWorker(workerCtx)
+		go transcriptionSvc.RunWorker(workerCtx)
+
+		shutdown := make(chan os.Signal, 1)
+		signal.Notify(shutdown, syscall.SIGINT, syscall.SIGTERM)
+		<-shutdown
+		log.Info("shutting down workers")
+		return nil
+	}
 
 	server := api.NewServer(
 		cfg, companiesSvc, usersSvc, roomsSvc, recordingSvc, sessionSvc,

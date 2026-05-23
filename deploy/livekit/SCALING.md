@@ -1,91 +1,121 @@
 # Scaling recordings
 
-## The bottleneck
+## Topology — M1 + M2 over WireGuard
 
-A recording is a **room-composite egress**: a headless-Chrome render of the
-whole room, muxed to one MP4. It is CPU-bound — a 720p composite needs ~3-4
-cores for its entire duration. Nothing else in the stack (SFU, Postgres,
-Redis, the Go API) is remotely as heavy.
+Recording moved from a real-time Chrome render to **cheap per-track capture
+on M1 + offline ffmpeg render on M2**. The two boxes split the load:
 
-So **recording capacity is purely a function of egress CPU**:
+| Host | Role |
+|---|---|
+| **M1** — `146.185.235.152`, 8 vCPU / 8 GB | CapRover + Postgres + Redis + meet API + LiveKit SFU + LiveKit egress (track captures only) |
+| **M2** — `146.185.235.222`, 8 vCPU / 8 GB | A second LiveKit egress (track captures only) + the `meet --worker` render process: claims composite jobs from `composite_jobs`, runs ffmpeg, writes one composite MP4 to S3, and runs transcription |
 
+Wired together by a private WireGuard tunnel on `10.13.13.0/24` (see
+`deploy/wireguard/README.md`). M2 reaches M1's Postgres (`10.13.13.1:5432`),
+Redis (`10.13.13.1:6379`) and LiveKit signaling (`10.13.13.1:7880`) over the
+tunnel — none of those ports is exposed publicly.
+
+## Why this split scales
+
+A live room-composite egress is a headless-Chrome render: ~4 cores per
+meeting, for the meeting's whole duration. 10 meetings = 40 cores. Doesn't
+fit on the box.
+
+The new pipeline:
+
+1. **During the call**, each published track (camera, screen-share, mic) is
+   captured as-is by a LiveKit track egress — no transcoding, no Chrome,
+   roughly ~0.2 CPU per track. 10 meetings × 5 tracks each ≈ ~10 vCPU
+   spread across two egress instances (one on M1, one on M2 — they share
+   the Redis queue and pick up jobs from either box).
+2. **After the call**, a render job goes into the `composite_jobs` table.
+   The worker on M2 claims jobs one at a time, runs ffmpeg (~3 CPU per
+   render, capped via `FFMPEG_THREADS`), writes the composite MP4, deletes
+   the raw captures. **No pressure on the call side; bursts of recordings
+   queue up and the worker grinds through them.**
+
+So the answer to "10 meetings simultaneously" is:
+
+- **Live calls** are SFU work — M1 handles 10 rooms on ~3-4 cores.
+- **Captures** are split across both egress instances — neither is a
+  bottleneck below ~30 concurrent track jobs.
+- **Renders** are batched on M2. If meetings end faster than the worker
+  renders them, the queue grows and recordings appear with a delay —
+  never lost.
+
+## Sizing rules of thumb
+
+| Component | CPU / instance | Memory | Where |
+|---|---|---|---|
+| LiveKit SFU (10 rooms) | ~3-4 | ~2 GB | M1 |
+| LiveKit track egress | ~2-4 under load | ~2 GB | M1 + M2 |
+| meet API + Postgres + Redis | ~1.5 | ~3 GB | M1 |
+| meet-worker (render) | 6 (one ffmpeg at a time, `FFMPEG_THREADS=6`) | ~3 GB | M2 |
+| OS + buffer | ~1 | ~1 GB | both |
+
+Both boxes at 8 vCPU / 8 GB fit this budget with room. The worker on M2 is
+the obvious upgrade target: if recordings queue up faster than they render,
+either bump M2 to more cores or add a second worker box on the same WG
+mesh (M3 = `10.13.13.3`) — both will pull from the shared queue.
+
+## How to deploy
+
+### M1 — meet app (CapRover)
+
+`make` builds the same image used in production. CapRover redeploys via
+`/captain-definition`. Push to `main`, then trigger a deploy from the
+CapRover dashboard (or via the CLI).
+
+### M1 — service exposure to WG
+
+Postgres, Redis and LiveKit signaling need to be reachable from M2. They
+already run on M1 inside Docker overlay networks; expose each on M1's
+WG IP only (never on the public interface):
+
+```yaml
+# Postgres (CapRover one-click)
+# Add Port Mapping in the CapRover dashboard: 10.13.13.1:5432:5432
+# Redis: 10.13.13.1:6379:6379
+# LiveKit (deploy/livekit/docker-compose.yml): publish 7880
+ports:
+  - "10.13.13.1:7880:7880"
 ```
-max simultaneous recordings  ≈  total egress vCPU / 4
-```
 
-If more rooms try to record than there is egress capacity, LiveKit has no
-worker to dispatch to and the backend gets `twirp error unavailable: no
-response from servers`. The recording session is marked `failed` and that
-meeting simply is not recorded.
+### M2 — recording stack
 
-## How capacity is configured
-
-`docker-compose.yml` runs egress as a **replicated service**. Each replica is
-hard-capped at 4 CPU (`deploy.resources.limits.cpus`), and the egress
-CPU-cost model (`room_composite_cpu_cost: 3`) then admits exactly **one
-composite job per replica**. A replica never oversubscribes its own cores, so
-recording quality stays stable.
-
-```
-recording capacity = number of egress replicas
-```
-
-Set it with `EGRESS_REPLICAS` (default `10`):
+On a fresh M2:
 
 ```sh
-# scale to N simultaneous recordings
-EGRESS_REPLICAS=N docker compose up -d --scale egress=N egress
+# 1. install docker + compose (if not already)
+curl -fsSL https://get.docker.com | sh
+
+# 2. clone the repo (read-only — M2 doesn't push, only runs)
+git clone <repo> /opt/conference && cd /opt/conference/deploy/recording
+
+# 3. .env with M1 secrets — REDIS_PASSWORD, LIVEKIT_API_*, S3_*, etc.
+cp .env.example .env
+$EDITOR .env
+
+# 4. build the meet image (or pull from your registry)
+docker build -t meet:local -f ../Dockerfile ../..
+
+# 5. up
+docker compose up -d
+docker compose logs -f
 ```
 
-## Server sizing — current target: 10 simultaneous recordings
+The egress on M2 will register itself with the SFU on M1 over the WG
+tunnel and start receiving track-egress dispatches alongside M1's egress.
+The worker will claim composite jobs from `composite_jobs`.
 
-Everything runs on one host (chosen topology). Budget:
+### Retiring the live composite
 
-| Component                       | vCPU | RAM    |
-|---------------------------------|------|--------|
-| egress — 10 × (4 vCPU / 4 GB)   | 40   | 40 GB  |
-| LiveKit SFU                     | 4    | 2 GB   |
-| Postgres                        | 2    | 4 GB   |
-| Redis                           | 1    | 1 GB   |
-| Conference API (`meet`)         | 2    | 1 GB   |
-| CapRover + nginx + system       | 2    | 2 GB   |
-| Headroom                        | ~10  | ~10 GB |
-| **Total**                       | **~64** | **~64 GB** |
+Once the offline path is trusted in production, flip the toggle on M1:
 
-**Provision: 64 vCPU, 64 GB RAM (96 GB comfortable), 200 GB NVMe SSD,
-1 Gbps network.**
+```sh
+RECORDING_LIVE_COMPOSITE_ENABLED=false
+```
 
-- **NVMe is required.** Egress writes the MP4 to local disk before uploading
-  to S3 (a 1-hour composite is ~1 GB), and Chrome + GStreamer are disk-IO
-  sensitive. Spinning disk or throttled cloud volumes cause dropped frames.
-- The current production box is **4 vCPU** — it can hold exactly **one**
-  recording. Reaching 10 means provisioning a new host and migrating the
-  CapRover apps + the `conference-livekit` compose project + the Postgres
-  volume onto it.
-
-## The one-box trade-off
-
-Egress and the SFU share a host. A CPU spike from recordings can starve the
-SFU, which is latency-sensitive — that shows up as jitter in live calls.
-
-Mitigations already in place / available:
-
-- Each egress replica is **hard-capped at 4 CPU**, so 10 replicas use at most
-  40 vCPU — on a 64-vCPU box, 24 vCPU stay guaranteed for the SFU and the
-  rest. Do not raise `EGRESS_REPLICAS` past `floor((vCPU - 24) / 4)`.
-- Optional: pin egress off the SFU's cores with `cpuset` so the two never
-  compete for the same physical cores.
-
-If call quality ever degrades under recording load, the clean fix is to move
-egress to its own machine(s) — egress only needs Redis + the SFU's WS URL, so
-it relocates without touching the API.
-
-## Verifying capacity
-
-- `docker compose ps` — every `egress` replica should be `Up (healthy)`.
-- A recording was lost if you see, in the `meet` app logs:
-  `auto-start recording on join ... no response from servers`,
-  or a `recording_sessions` row with `status = 'failed'`.
-- Rule of thumb: keep `EGRESS_REPLICAS` ≥ your real peak of simultaneous
-  recorded meetings, plus 1-2 spare. Bumping it is the one-liner above —
-  provided the host still has the cores.
+…via the CapRover environment editor for the `meet` app, then redeploy.
+Then prune the old single-egress block in `deploy/livekit/docker-compose.yml`
+on M1 — it isn't needed once nothing dispatches room-composite jobs anymore.

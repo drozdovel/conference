@@ -105,7 +105,13 @@ func (s *Server) onParticipantJoined(ctx context.Context, event *livekit.Webhook
 		return
 	}
 	s.log.Info("auto-started recording session", "room", rm.Slug, "recordingSession", rec.ID)
-	go s.launchCompositeBackground(rec)
+	// Live composite still runs in parallel during the offline-composite
+	// migration. The toggle lets us validate the offline path end-to-end by
+	// switching the live path off; flipping it false also becomes the
+	// final retirement step for the legacy path.
+	if s.cfg.Recording.LiveCompositeEnabled {
+		go s.launchCompositeBackground(rec)
+	}
 }
 
 // launchCompositeBackground dispatches the live-composite egress off the

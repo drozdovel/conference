@@ -28,7 +28,18 @@ type Config struct {
 	LiveKit       LiveKitConfig
 	Room          RoomConfig
 	S3            S3Config
+	Recording     RecordingConfig
 	Transcription TranscriptionConfig
+}
+
+// RecordingConfig toggles the recording pipeline paths. The legacy live
+// composite (room_composite egress, headless-Chrome render) runs in parallel
+// with the offline composite (per-track captures + ffmpeg render) during the
+// migration; disabling it leaves only the offline path, which is the target
+// state once that path is validated. Will go away once the live path is
+// removed entirely.
+type RecordingConfig struct {
+	LiveCompositeEnabled bool
 }
 
 // LiveKitConfig holds SFU connection details.
@@ -125,6 +136,9 @@ func Load() (Config, error) {
 			AccessKey:      envAny("", "AWS_ACCESS_KEY_ID", "S3_ACCESS_KEY"),
 			SecretKey:      envAny("", "AWS_SECRET_ACCESS_KEY", "S3_SECRET_KEY"),
 			ForcePathStyle: envBool("S3_FORCE_PATH_STYLE", false),
+		},
+		Recording: RecordingConfig{
+			LiveCompositeEnabled: envBool("RECORDING_LIVE_COMPOSITE_ENABLED", true),
 		},
 		// Provider-agnostic OpenAI-spec endpoint. The COMMON_* fallbacks let a
 		// single block of aggregator credentials be shared with the voice

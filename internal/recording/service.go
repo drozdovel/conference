@@ -223,8 +223,18 @@ func egressInfoToUpdate(info *livekit.EgressInfo) EgressUpdate {
 		if size := r.GetSize(); size > 0 {
 			update.SizeBytes = size
 		}
+		// LiveKit egress reports Duration for audio track egress but
+		// leaves it 0 for video track egress (observed empirically). Fall
+		// back to ended_at − started_at when the explicit field is empty,
+		// so downstream code (notably the offline-render filter graph)
+		// has a real interval for every track.
 		if dur := r.GetDuration() / int64(time.Millisecond); dur > 0 {
 			update.DurationMS = dur
+		} else if r.GetStartedAt() > 0 && r.GetEndedAt() > 0 {
+			derived := (r.GetEndedAt() - r.GetStartedAt()) / int64(time.Millisecond)
+			if derived > 0 {
+				update.DurationMS = derived
+			}
 		}
 		if r.GetStartedAt() > 0 {
 			t := time.Unix(0, r.GetStartedAt())

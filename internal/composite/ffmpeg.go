@@ -113,6 +113,22 @@ func buildPlan(files []recording.File) *renderPlan {
 	} else {
 		plan.canvasW, plan.canvasH = gridCanvasW, gridCanvasH
 	}
+
+	// Any input we couldn't derive a duration for — stretch its assumed
+	// extent to the meeting's end. This matters for screen-share overlays:
+	// without it, the enable expression collapses to between(t,X,X) and
+	// the overlay never appears. overlay's eof_action=pass cleanly hides
+	// the overlay once the actual file's frames run out, so over-claiming
+	// the window is safe and the user sees the screen-share for as long
+	// as it actually has content.
+	for i := range plan.inputs {
+		if plan.inputs[i].durationMS <= 0 {
+			plan.inputs[i].durationMS = plan.totalMS - plan.inputs[i].offsetMS
+			if plan.inputs[i].durationMS < 0 {
+				plan.inputs[i].durationMS = 0
+			}
+		}
+	}
 	return plan
 }
 
@@ -288,10 +304,18 @@ func buildFilter(p *renderPlan) string {
 		for j, idx := range p.audios {
 			fmt.Fprintf(&b, "[%d:a]adelay=%d:all=1[a%d];", idx, p.inputs[idx].offsetMS, j)
 		}
-		for j := range p.audios {
-			fmt.Fprintf(&b, "[a%d]", j)
+		// amix=inputs=1 is a no-op that has been observed dropping the
+		// audio entirely in some ffmpeg builds; pipe single-track audio
+		// straight to [aout] instead. Use amix only when there really are
+		// multiple microphones to mix.
+		if len(p.audios) == 1 {
+			fmt.Fprintf(&b, "[a0]anull[aout]")
+		} else {
+			for j := range p.audios {
+				fmt.Fprintf(&b, "[a%d]", j)
+			}
+			fmt.Fprintf(&b, "amix=inputs=%d:duration=longest:normalize=0[aout]", len(p.audios))
 		}
-		fmt.Fprintf(&b, "amix=inputs=%d:duration=longest:normalize=0[aout]", len(p.audios))
 	}
 	return b.String()
 }

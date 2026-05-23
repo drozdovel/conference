@@ -32,11 +32,12 @@ func NewService(repo *Repository, client *lk.Client, s3 config.S3Config, store *
 	return &Service{repo: repo, lk: client, s3: s3, store: store, log: log}
 }
 
-// Start begins recording a live room's composite video to a single MP4. The
-// LiveKit room name is the slug; roomSessionID ties the recording to the
-// meeting session it belongs to. Per-participant audio is recorded separately
-// in the browser, so the composite egress runs alone — nothing competes with
-// its browser-based startup.
+// Start opens a recording session for a live room — a single INSERT, no
+// egress dispatch. The session row is the container files attach to; the
+// live composite egress (and now per-track captures) start separately.
+// Splitting it lets the caller insert the session synchronously on the
+// participant-joined webhook and dispatch the slow egress in the background,
+// so any track_published webhook arriving moments later finds the session.
 func (s *Service) Start(ctx context.Context, roomID, roomSessionID uuid.UUID, livekitRoom, startedBy string) (Session, error) {
 	if _, err := s.repo.ActiveSessionByRoom(ctx, livekitRoom); err == nil {
 		return Session{}, ErrAlreadyActive
@@ -56,12 +57,20 @@ func (s *Service) Start(ctx context.Context, roomID, roomSessionID uuid.UUID, li
 		}
 		return Session{}, fmt.Errorf("insert session: %w", err)
 	}
+	return session, nil
+}
 
-	compositeKey := s.objectPrefix(livekitRoom, session.ID.String()) + "/composite.mp4"
-	egressID, err := s.lk.StartCompositeEgress(ctx, livekitRoom, compositeKey, s.s3)
+// LaunchComposite dispatches the live-composite egress for an open recording
+// session and records its file row. The egress dispatch can block for tens of
+// seconds; callers reached from a webhook should run it off the request path.
+// On dispatch failure the session is marked failed so it doesn't block a
+// later restart for the room (the partial unique index gates ActiveByRoom).
+func (s *Service) LaunchComposite(ctx context.Context, session Session) error {
+	compositeKey := s.objectPrefix(session.LiveKitRoom, session.ID.String()) + "/composite.mp4"
+	egressID, err := s.lk.StartCompositeEgress(ctx, session.LiveKitRoom, compositeKey, s.s3)
 	if err != nil {
 		_ = s.repo.CompleteSession(ctx, session.ID, SessionFailed, err.Error())
-		return Session{}, fmt.Errorf("start composite recording: %w", err)
+		return fmt.Errorf("start composite recording: %w", err)
 	}
 	if _, err := s.repo.InsertFile(ctx, File{
 		SessionID: session.ID,
@@ -71,8 +80,77 @@ func (s *Service) Start(ctx context.Context, roomID, roomSessionID uuid.UUID, li
 	}); err != nil {
 		s.log.Error("insert composite file", "err", err, "session", session.ID)
 	}
+	return nil
+}
 
-	return s.sessionWithFiles(ctx, session.ID)
+// CaptureTrack starts a server-side track egress for one published track and
+// records it as a file on the room's active recording session. The cheap
+// capture path used by the offline-composite pipeline — no transcode, no
+// Chrome. A no-op when no recording session is active for the room or when
+// the track is already being captured (idempotent under webhook redelivery,
+// backed by the partial unique index on (session_id, track_sid)).
+func (s *Service) CaptureTrack(ctx context.Context, livekitRoom string, kind FileKind, trackSID, participantIdentity, participantName string) error {
+	session, err := s.repo.ActiveSessionByRoom(ctx, livekitRoom)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("lookup active session: %w", err)
+	}
+
+	active, err := s.repo.ActiveTrackSIDs(ctx, session.ID)
+	if err != nil {
+		return fmt.Errorf("list active tracks: %w", err)
+	}
+	if active[trackSID] {
+		return nil
+	}
+
+	key := s.trackObjectKey(session.LiveKitRoom, session.ID.String(), kind, trackSID)
+	egressID, err := s.lk.StartTrackEgress(ctx, session.LiveKitRoom, trackSID, key, s.s3)
+	if err != nil {
+		return fmt.Errorf("start track egress: %w", err)
+	}
+	if _, err := s.repo.InsertFile(ctx, File{
+		SessionID:           session.ID,
+		EgressID:            egressID,
+		Kind:                kind,
+		ParticipantIdentity: participantIdentity,
+		ParticipantName:     participantName,
+		TrackSID:            trackSID,
+		S3Key:               key,
+	}); err != nil {
+		if IsUniqueViolation(err) {
+			// A concurrent webhook delivery beat us to the insert; the egress
+			// we just started is an orphan — stop it so it doesn't write a
+			// duplicate file out under the same track.
+			if stopErr := s.lk.StopEgress(ctx, egressID); stopErr != nil {
+				s.log.Warn("stop duplicate track egress", "err", stopErr, "egress", egressID)
+			}
+			return nil
+		}
+		return fmt.Errorf("insert track file: %w", err)
+	}
+	return nil
+}
+
+// trackObjectKey builds the S3 key for one captured track. LiveKit may
+// substitute its own codec-derived extension into egress webhooks once the
+// file is finalized — the initial extension here is a sane placeholder for
+// LiveKit's defaults (VP8 video → .webm, Opus audio → .ogg).
+func (s *Service) trackObjectKey(room, sessionID string, kind FileKind, trackSID string) string {
+	ext := ".webm"
+	if kind == KindParticipantAudio {
+		ext = ".ogg"
+	}
+	return s.objectPrefix(room, sessionID) + "/tracks/" + string(kind) + "-" + trackSID + ext
+}
+
+// SessionWithFiles returns a recording session by id with its files loaded.
+// Callers needing both in one round-trip (e.g. the manual start endpoint
+// after dispatching the composite egress) use this rather than two queries.
+func (s *Service) SessionWithFiles(ctx context.Context, id uuid.UUID) (Session, error) {
+	return s.sessionWithFiles(ctx, id)
 }
 
 // Stop ends the active recording for a room, stopping every running egress.

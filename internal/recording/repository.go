@@ -188,12 +188,14 @@ func (r *Repository) DeleteSession(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
-// ActiveTrackEgressTracks returns the set of track SIDs already being recorded
-// for a session — used to avoid starting a duplicate egress for a track.
-func (r *Repository) ActiveTrackEgressTracks(ctx context.Context, sessionID uuid.UUID) (map[string]bool, error) {
+// ActiveTrackSIDs returns the set of track SIDs already being captured for a
+// session — used to short-circuit duplicate egresses from a re-delivered
+// track_published webhook. Covers every track-bearing kind (audio, video,
+// screen-share); the composite output carries no track id and is excluded.
+func (r *Repository) ActiveTrackSIDs(ctx context.Context, sessionID uuid.UUID) (map[string]bool, error) {
 	rows, err := r.pool.Query(ctx, `
 		SELECT track_sid FROM recording_files
-		WHERE session_id = $1 AND kind = 'participant_audio'
+		WHERE session_id = $1 AND track_sid <> ''
 		  AND status IN ('starting', 'active')`, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("query active tracks: %w", err)

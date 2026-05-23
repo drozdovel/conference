@@ -8,14 +8,17 @@ import (
 
 	"github.com/botassist/conference/internal/recording"
 	"github.com/botassist/conference/internal/session"
-	"github.com/google/uuid"
 	"github.com/livekit/protocol/livekit"
 	"github.com/livekit/protocol/webhook"
 )
 
-// autoRecordStartTimeout bounds the background egress dispatch kicked off when
-// the first participant joins a room.
+// autoRecordStartTimeout bounds the background composite-egress dispatch
+// kicked off when the first participant joins a room.
 const autoRecordStartTimeout = 45 * time.Second
+
+// trackCaptureTimeout bounds one background track-egress dispatch kicked off
+// by a track_published webhook.
+const trackCaptureTimeout = 30 * time.Second
 
 // handleWebhook receives LiveKit server webhooks. The request is verified
 // against the API key/secret before any event is processed.
@@ -33,6 +36,8 @@ func (s *Server) handleWebhook(w http.ResponseWriter, r *http.Request) {
 		s.onParticipantJoined(ctx, event)
 	case "participant_left":
 		s.onParticipantLeft(ctx, event)
+	case "track_published":
+		s.onTrackPublished(event)
 	case "egress_started", "egress_updated", "egress_ended":
 		s.recording.HandleEgressInfo(ctx, event.GetEgressInfo())
 	case "room_finished":
@@ -85,31 +90,97 @@ func (s *Server) onParticipantJoined(ctx context.Context, event *livekit.Webhook
 	if s.s3 == nil {
 		return
 	}
-	// Dispatch the egress off the webhook request path: starting an egress can
-	// take tens of seconds, and blocking the webhook response that long makes
-	// LiveKit treat delivery as failed and re-send the event — every
-	// redelivery would spawn another recording attempt.
-	go s.autoStartRecording(rm.ID, meeting.ID, rm.Slug)
-}
-
-// autoStartRecording starts the composite recording for a freshly-joined room.
-// It runs in its own goroutine off the webhook path, so it cannot use the
-// request context (cancelled once the webhook returns) — it carries its own
-// bounded context instead. Concurrent joins racing here are safe: the partial
-// unique index on recording_sessions collapses them to one ErrAlreadyActive.
-func (s *Server) autoStartRecording(roomID, meetingID uuid.UUID, slug string) {
-	ctx, cancel := context.WithTimeout(context.Background(), autoRecordStartTimeout)
-	defer cancel()
-
-	rec, err := s.recording.Start(ctx, roomID, meetingID, slug, "auto")
+	// Open the recording session synchronously (a single INSERT) so any
+	// track_published webhook arriving moments later finds it. Dispatch the
+	// slow composite egress in the background — that call can take tens of
+	// seconds, and blocking the webhook response that long makes LiveKit
+	// re-deliver the event and spawn duplicate attempts.
+	rec, err := s.recording.Start(ctx, rm.ID, meeting.ID, rm.Slug, "auto")
 	switch {
-	case err == nil:
-		s.log.Info("auto-started recording", "room", slug, "recordingSession", rec.ID)
 	case errors.Is(err, recording.ErrAlreadyActive):
 		// A later participant joined an already-recording room — expected.
-	default:
-		s.log.Error("auto-start recording on join", "err", err, "room", slug)
+		return
+	case err != nil:
+		s.log.Error("auto-start recording session", "err", err, "room", rm.Slug)
+		return
 	}
+	s.log.Info("auto-started recording session", "room", rm.Slug, "recordingSession", rec.ID)
+	go s.launchCompositeBackground(rec)
+}
+
+// launchCompositeBackground dispatches the live-composite egress off the
+// webhook path. The request context dies when the webhook returns, so it
+// carries its own bounded context. A dispatch failure is recorded against the
+// session — the partial unique index then lets a future join try again.
+func (s *Server) launchCompositeBackground(session recording.Session) {
+	ctx, cancel := context.WithTimeout(context.Background(), autoRecordStartTimeout)
+	defer cancel()
+	if err := s.recording.LaunchComposite(ctx, session); err != nil {
+		s.log.Error("launch composite recording", "err", err,
+			"room", session.LiveKitRoom, "recordingSession", session.ID)
+	}
+}
+
+// onTrackPublished kicks off a server-side track egress so the offline-render
+// pipeline has its per-participant capture — camera, screen-share, or audio.
+// Dispatch runs in a goroutine: the webhook returns immediately, the track
+// egress follows on its own bounded context. A no-op when S3 is not
+// configured, when no recording session is active, or when the track is a
+// kind we don't capture (egress kind, data tracks, screen-share audio).
+func (s *Server) onTrackPublished(event *livekit.WebhookEvent) {
+	if s.s3 == nil {
+		return
+	}
+	room := event.GetRoom()
+	if room == nil || room.GetName() == "" {
+		return
+	}
+	p := event.GetParticipant()
+	if p == nil || p.GetKind() == livekit.ParticipantInfo_EGRESS {
+		// The recording egress itself publishes nothing — defensive.
+		return
+	}
+	track := event.GetTrack()
+	if track == nil || track.GetSid() == "" {
+		return
+	}
+	kind, ok := trackFileKind(track)
+	if !ok {
+		return
+	}
+	go s.captureTrackBackground(room.GetName(), kind, track.GetSid(),
+		p.GetIdentity(), p.GetName())
+}
+
+// captureTrackBackground runs CaptureTrack off any webhook context.
+func (s *Server) captureTrackBackground(livekitRoom string, kind recording.FileKind, trackSID, identity, name string) {
+	ctx, cancel := context.WithTimeout(context.Background(), trackCaptureTimeout)
+	defer cancel()
+	if err := s.recording.CaptureTrack(ctx, livekitRoom, kind, trackSID, identity, name); err != nil {
+		s.log.Error("capture track", "err", err,
+			"room", livekitRoom, "track", trackSID, "kind", kind)
+	}
+}
+
+// trackFileKind maps a LiveKit track to the recording-file kind we capture
+// it as. Tracks we don't capture (data, screen-share audio) return false.
+// Screen-share audio is recovered from the screen-share video file by the
+// renderer, so a separate capture would only duplicate it.
+func trackFileKind(t *livekit.TrackInfo) (recording.FileKind, bool) {
+	switch t.GetType() {
+	case livekit.TrackType_AUDIO:
+		if t.GetSource() == livekit.TrackSource_MICROPHONE {
+			return recording.KindParticipantAudio, true
+		}
+	case livekit.TrackType_VIDEO:
+		switch t.GetSource() {
+		case livekit.TrackSource_CAMERA:
+			return recording.KindParticipantVideo, true
+		case livekit.TrackSource_SCREEN_SHARE:
+			return recording.KindScreenShare, true
+		}
+	}
+	return "", false
 }
 
 // onParticipantLeft closes a meeting the moment its last human leaves. LiveKit

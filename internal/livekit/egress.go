@@ -37,9 +37,12 @@ func (c *Client) StartCompositeEgress(ctx context.Context, room, filepath string
 	return info.GetEgressId(), nil
 }
 
-// StartAudioTrackEgress records a single participant's audio track to its own
-// file (OGG/Opus) — isolated per speaker so it can be transcribed.
-func (c *Client) StartAudioTrackEgress(ctx context.Context, room, trackSID, filepath string, s3 config.S3Config) (string, error) {
+// StartTrackEgress records a single track to its own file without
+// transcoding — encoded RTP frames go straight into the container LiveKit
+// picks for the codec (WebM for VP8/VP9, MP4 for H.264, OGG for Opus). The
+// cheapest egress mode: no Chrome, no re-encode. Used by the offline-composite
+// pipeline as the per-track capture path (camera, screen-share, audio).
+func (c *Client) StartTrackEgress(ctx context.Context, room, trackSID, filepath string, s3 config.S3Config) (string, error) {
 	info, err := c.egress.StartTrackEgress(ctx, &livekit.TrackEgressRequest{
 		RoomName: room,
 		TrackId:  trackSID,

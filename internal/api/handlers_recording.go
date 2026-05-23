@@ -47,12 +47,24 @@ func (s *Server) handleStartRecording(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.log.Error("start recording", "err", err, "room", room.Slug)
+		s.log.Error("start recording session", "err", err, "room", room.Slug)
+		writeError(w, http.StatusInternalServerError, "could not start recording")
+		return
+	}
+	if err := s.recording.LaunchComposite(r.Context(), session); err != nil {
+		s.log.Error("launch composite recording", "err", err, "room", room.Slug)
 		writeError(w, http.StatusBadGateway,
 			"could not start recording — make sure the call is live")
 		return
 	}
-	writeJSON(w, http.StatusCreated, session)
+	// Reload to include the just-inserted composite file.
+	result, err := s.recording.SessionWithFiles(r.Context(), session.ID)
+	if err != nil {
+		s.log.Error("reload recording session", "err", err, "session", session.ID)
+		writeError(w, http.StatusInternalServerError, "could not load recording state")
+		return
+	}
+	writeJSON(w, http.StatusCreated, result)
 }
 
 // handleStopRecording stops the active recording for a room.

@@ -222,4 +222,7 @@ func (s *Server) onRoomFinished(ctx context.Context, livekitRoom string) {
 	if err := s.transcription.TranscribeRoomSession(ctx, sess.ID); err != nil {
 		s.log.Error("session: enqueue transcription", "err", err, "session", sess.ID)
 	}
+	if err := s.composite.EnqueueRender(ctx, sess.ID); err != nil {
+		s.log.Error("session: enqueue composite render", "err", err, "session", sess.ID)
+	}
 }

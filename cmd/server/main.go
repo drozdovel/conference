@@ -17,6 +17,7 @@ import (
 	"github.com/botassist/conference/internal/api"
 	"github.com/botassist/conference/internal/apitokens"
 	"github.com/botassist/conference/internal/companies"
+	"github.com/botassist/conference/internal/composite"
 	"github.com/botassist/conference/internal/config"
 	"github.com/botassist/conference/internal/database"
 	lk "github.com/botassist/conference/internal/livekit"
@@ -91,9 +92,17 @@ func run(migrateOnly bool, log *slog.Logger) error {
 		s3, cfg.S3.Prefix, transcriptionClient, scribeClient,
 		cfg.Transcription.CompositeMode(), cfg.Transcription.KeepAudio, log)
 
+	// Composite render worker: turns the per-track captures one meeting
+	// produced into a single MP4 (see internal/composite). ffmpeg is taken
+	// from PATH — same convention transcription uses (audio.go shells out
+	// to ffmpeg too).
+	compositeSvc := composite.NewService(
+		composite.NewRepository(pool), recording.NewRepository(pool),
+		s3, cfg.S3.Prefix, "ffmpeg", log)
+
 	server := api.NewServer(
 		cfg, companiesSvc, usersSvc, roomsSvc, recordingSvc, sessionSvc,
-		transcriptionSvc, apiTokensSvc, lobbySvc, lkClient, s3, ratelimit.New(pool),
+		transcriptionSvc, compositeSvc, apiTokensSvc, lobbySvc, lkClient, s3, ratelimit.New(pool),
 		func(r *http.Request) error {
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			defer cancel()
@@ -108,6 +117,7 @@ func run(migrateOnly bool, log *slog.Logger) error {
 	defer stopMaintenance()
 	go server.RunMaintenance(maintCtx)
 	go transcriptionSvc.RunWorker(maintCtx)
+	go compositeSvc.RunWorker(maintCtx)
 
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddr,

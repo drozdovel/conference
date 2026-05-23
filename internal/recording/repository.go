@@ -113,6 +113,22 @@ func (r *Repository) CompleteSession(ctx context.Context, id uuid.UUID, status S
 	return err
 }
 
+// InsertCompositeFile records a fully-rendered composite video produced by
+// the offline render worker. The file has no egress (the worker, not LiveKit,
+// produced it) and is inserted directly as 'complete' — the partial unique
+// index on egress_id (013) only enforces uniqueness for non-empty ids, so
+// composite rows do not collide with each other or with track-egress rows.
+func (r *Repository) InsertCompositeFile(ctx context.Context, f File) (File, error) {
+	row := r.pool.QueryRow(ctx, `
+		INSERT INTO recording_files
+			(session_id, egress_id, kind, status, s3_key,
+			 size_bytes, duration_ms, started_at, ended_at)
+		VALUES ($1, '', $2, 'complete', $3, $4, $5, $6, $7)
+		RETURNING `+fileColumns,
+		f.SessionID, f.Kind, f.S3Key, f.SizeBytes, f.DurationMS, f.StartedAt, f.EndedAt)
+	return scanFile(row)
+}
+
 // InsertFile records a newly started egress.
 func (r *Repository) InsertFile(ctx context.Context, f File) (File, error) {
 	row := r.pool.QueryRow(ctx, `

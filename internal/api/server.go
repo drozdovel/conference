@@ -9,6 +9,7 @@ import (
 
 	"github.com/botassist/conference/internal/apitokens"
 	"github.com/botassist/conference/internal/companies"
+	"github.com/botassist/conference/internal/composite"
 	"github.com/botassist/conference/internal/config"
 	lk "github.com/botassist/conference/internal/livekit"
 	"github.com/botassist/conference/internal/lobby"
@@ -35,6 +36,7 @@ type Server struct {
 	recording     *recording.Service
 	sessions      *session.Service
 	transcription *transcription.Service
+	composite     *composite.Service
 	apitokens     *apitokens.Service
 	lobby         *lobby.Service
 	lk            *lk.Client
@@ -55,6 +57,7 @@ func NewServer(
 	recordingSvc *recording.Service,
 	sessionSvc *session.Service,
 	transcriptionSvc *transcription.Service,
+	compositeSvc *composite.Service,
 	apiTokensSvc *apitokens.Service,
 	lobbySvc *lobby.Service,
 	client *lk.Client,
@@ -71,6 +74,7 @@ func NewServer(
 		recording:     recordingSvc,
 		sessions:      sessionSvc,
 		transcription: transcriptionSvc,
+		composite:     compositeSvc,
 		apitokens:     apiTokensSvc,
 		lobby:         lobbySvc,
 		lk:            client,

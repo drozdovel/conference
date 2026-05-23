@@ -103,7 +103,44 @@ func (s *Service) run(ctx context.Context, job Job) error {
 	s.log.Info("composite rendered",
 		"roomSession", job.RoomSessionID, "key", key,
 		"duration_ms", plan.durationMS(), "size_bytes", size)
+
+	// Source captures have served their purpose; the composite is in S3 and
+	// transcription reads from it, not the raw tracks. Best-effort: a cleanup
+	// failure just leaves the originals in S3 — the render itself is
+	// committed and the user has their video.
+	if !s.keepCaptures {
+		s.cleanupCaptures(ctx, files)
+	}
 	return nil
+}
+
+// cleanupCaptures removes the per-track raw captures the render consumed —
+// from S3 and from recording_files. Errors are logged, not surfaced; this
+// runs after the composite is already committed and shouldn't fail the job.
+func (s *Service) cleanupCaptures(ctx context.Context, files []recording.File) {
+	removedKeys := 0
+	removedRows := 0
+	for _, f := range files {
+		if !isCaptureKind(f.Kind) {
+			continue
+		}
+		if f.S3Key != "" {
+			if err := s.s3.Delete(ctx, f.S3Key); err != nil {
+				s.log.Warn("cleanup: delete capture object",
+					"err", err, "key", f.S3Key, "file", f.ID)
+				continue
+			}
+			removedKeys++
+		}
+		if err := s.recordings.DeleteCaptureFile(ctx, f.ID); err != nil {
+			s.log.Warn("cleanup: delete capture row",
+				"err", err, "file", f.ID)
+			continue
+		}
+		removedRows++
+	}
+	s.log.Info("composite cleanup",
+		"removed_objects", removedKeys, "removed_rows", removedRows)
 }
 
 // waitForCaptures polls until every capture file for the meeting reaches a

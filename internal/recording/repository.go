@@ -193,6 +193,21 @@ func (r *Repository) DeleteParticipantAudioFile(ctx context.Context, id uuid.UUI
 	return nil
 }
 
+// DeleteCaptureFile removes one per-track capture (camera, screen-share or
+// audio). The composite_video file is excluded by the kind guard so this can
+// never drop the rendered output; it is called by the composite worker as a
+// post-render cleanup once the source captures have served their purpose.
+func (r *Repository) DeleteCaptureFile(ctx context.Context, id uuid.UUID) error {
+	_, err := r.pool.Exec(ctx, `
+		DELETE FROM recording_files
+		WHERE id = $1
+		  AND kind IN ('participant_video', 'screen_share', 'participant_audio')`, id)
+	if err != nil {
+		return fmt.Errorf("delete capture file: %w", err)
+	}
+	return nil
+}
+
 // DeleteSession removes a recording session and, by cascade, its file rows. The
 // stored S3 objects are dropped separately by the service before this is
 // called — deleting the row first would lose the keys needed to find them.

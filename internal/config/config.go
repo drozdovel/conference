@@ -46,6 +46,12 @@ type RecordingConfig struct {
 	// the render takes — fine on a dedicated worker box, painful on a dev
 	// laptop or a shared host. 0 leaves ffmpeg's default (no -threads flag).
 	CompositeFFmpegThreads int
+	// KeepTrackCaptures retains the per-track raw captures (camera, screen,
+	// audio) after a successful composite render. The default is false —
+	// once the render landed and transcription has consumed the composite,
+	// the raw tracks have served their purpose. Set true if you want the
+	// ability to re-render a meeting with a different layout later.
+	KeepTrackCaptures bool
 }
 
 // LiveKitConfig holds SFU connection details.
@@ -146,6 +152,7 @@ func Load() (Config, error) {
 		Recording: RecordingConfig{
 			LiveCompositeEnabled:   envBool("RECORDING_LIVE_COMPOSITE_ENABLED", true),
 			CompositeFFmpegThreads: envInt("FFMPEG_THREADS", 0),
+			KeepTrackCaptures:      envBool("RECORDING_KEEP_TRACK_CAPTURES", false),
 		},
 		// Provider-agnostic OpenAI-spec endpoint. The COMMON_* fallbacks let a
 		// single block of aggregator credentials be shared with the voice

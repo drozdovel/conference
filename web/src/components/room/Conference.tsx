@@ -31,19 +31,18 @@ interface Props {
 // can only subscribe to layers the SFU is actually publishing, and it has no
 // API to request a specific simulcast layer — it takes whatever is forwarded.
 //
-// With dynacast=true the SFU shuts off simulcast layers no live subscriber
-// is watching; an egress subscriber doesn't signal a quality preference, so
-// the high layer disappears and the egress writes the low layer (~170 kbps,
-// looks like 360p upscaled to the 1080p canvas).
-//
-// Pin camera publishing to 720p high (videoEncoding) and turn dynacast OFF so
-// that layer is always pumped — adaptiveStream stays on for live viewers, so
-// poor-network clients still get downgraded layers. Screen-share stays at
-// 1080p30 as before.
+// In practice, even with dynacast off, an egress subscriber that doesn't
+// signal a video-size preference ends up on the lowest simulcast layer
+// (~170 kbps, ~360p upscaled to the 1080p canvas). Turning simulcast off
+// publishes a single high-quality layer that the egress can't miss — at the
+// cost of no adaptive downgrade for poor-network live viewers, which is the
+// right trade for an MVP where quality of the recording matters more than
+// resiliency on flaky mobile networks.
 const roomOptions = {
   adaptiveStream: true,
   dynacast: false,
   publishDefaults: {
+    simulcast: false,
     videoEncoding: VideoPresets.h720.encoding,
     screenShareEncoding: ScreenSharePresets.h1080fps30.encoding,
   },

@@ -71,17 +71,22 @@ services:
       S3_BUCKET: ${S3_BUCKET}
       S3_PREFIX: ${S3_PREFIX:-record/}
       S3_FORCE_PATH_STYLE: "true"
-      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
-      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY}
       # Transcription provider — also runs on this box.
       TRANSCRIPTION_BASE_URL: ${TRANSCRIPTION_BASE_URL}
       TRANSCRIPTION_API_KEY: ${TRANSCRIPTION_API_KEY}
       TRANSCRIPTION_MODEL: ${TRANSCRIPTION_MODEL:-openai/whisper-1}
       TRANSCRIPTION_MODE: ${TRANSCRIPTION_MODE:-composite}
       ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY}
+      ELEVENLABS_API_BASE: ${ELEVENLABS_API_BASE:-https://elevenlabs.botamin-proxy.ru}
       # Render knobs.
       FFMPEG_THREADS: "6"
       RECORDING_KEEP_TRACK_CAPTURES: "true"
+    # The image's default healthcheck probes the HTTP server; worker-only mode
+    # intentionally does not serve HTTP.
+    healthcheck:
+      disable: true
     deploy:
       resources:
         limits:

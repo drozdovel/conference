@@ -88,8 +88,8 @@ func (s *Server) endEmptyMeeting(ctx context.Context, livekitRoom string) {
 	if err := s.transcription.TranscribeRoomSession(ctx, sess.ID); err != nil {
 		s.log.Error("end empty meeting: enqueue transcription", "err", err, "session", sess.ID)
 	}
-	if err := s.composite.EnqueueRender(ctx, sess.ID); err != nil {
-		s.log.Error("end empty meeting: enqueue composite render", "err", err, "session", sess.ID)
+	if err := s.composite.EnqueueAll(ctx, sess.ID); err != nil {
+		s.log.Error("end empty meeting: enqueue composite renders", "err", err, "session", sess.ID)
 	}
 }
 

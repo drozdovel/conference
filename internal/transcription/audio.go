@@ -38,10 +38,35 @@ const (
 	// onsets and tails are not clipped and Whisper still sees gaps between
 	// utterances.
 	speechPadding = 0.3
+	// gapPaddingSeconds: a silent buffer inserted between adjacent speech
+	// spans when concatenating, so Whisper treats two phrases that were
+	// far apart in the original recording as two utterances rather than
+	// one. Without it the compacted audio looks like one continuous
+	// stream of speech and Whisper happily returns a single segment whose
+	// timestamp points at the *first* phrase — the second phrase ends up
+	// stamped at a moment it was not actually said.
+	gapPaddingSeconds = 0.6
+	// minSilenceStripInputDuration: short clips are better sent as their
+	// original OGG/Opus. The silence stripper exists to rescue Whisper's
+	// 30-second windows from long silent lead-ins; on short captures the
+	// extra WAV transcode can make Groq's whisper-large-v3 collapse into
+	// placeholder text such as "...".
+	minSilenceStripInputDuration = 30.0
+	// minSilenceStripSavedDuration: even on longer clips, skip stripping
+	// when it would barely shorten the file. Re-encoding without a real
+	// silence reduction only adds risk and cost.
+	minSilenceStripSavedDuration = 3.0
+	// maxSilenceStripRetainedRatio: require at least 20% reduction before
+	// replacing the original capture with the compacted WAV.
+	maxSilenceStripRetainedRatio = 0.8
 )
 
 // errNoSpeech reports that an audio file held no speech worth transcribing.
 var errNoSpeech = errors.New("audio contains no speech")
+
+// errNoUsefulTrim reports that the audio has speech but silence stripping
+// would not materially help transcription; callers should use the original.
+var errNoUsefulTrim = errors.New("audio has no useful silence trim")
 
 // span is a [start, end] stretch of time, in seconds.
 type span struct {
@@ -71,6 +96,9 @@ func stripSilence(ctx context.Context, audio []byte) ([]byte, []speechRegion, er
 	if len(spans) == 0 {
 		return nil, nil, errNoSpeech
 	}
+	if !shouldStripSilence(spans, duration) {
+		return nil, nil, errNoUsefulTrim
+	}
 	trimmed, err := trimToSpans(ctx, audio, spans)
 	if err != nil {
 		return nil, nil, err
@@ -78,12 +106,40 @@ func stripSilence(ctx context.Context, audio []byte) ([]byte, []speechRegion, er
 	return trimmed, regionsOf(spans), nil
 }
 
+func shouldStripSilence(spans []span, duration float64) bool {
+	if duration < minSilenceStripInputDuration {
+		return false
+	}
+	compacted := compactedDuration(spans)
+	if duration-compacted < minSilenceStripSavedDuration {
+		return false
+	}
+	return compacted/duration <= maxSilenceStripRetainedRatio
+}
+
+func compactedDuration(spans []span) float64 {
+	var total float64
+	for _, sp := range spans {
+		total += sp.end - sp.start
+	}
+	if len(spans) > 1 {
+		total += float64(len(spans)-1) * gapPaddingSeconds
+	}
+	return total
+}
+
 // regionsOf builds the compacted -> original timeline map for a set of speech
-// spans laid end to end in the stripped audio.
+// spans concatenated in the stripped audio with gapPaddingSeconds of silence
+// between adjacent spans (see concatGraph). Each region only describes a
+// speech span — the inserted silence has no original counterpart and so
+// occupies blank space in the compacted timeline between two regions.
 func regionsOf(spans []span) []speechRegion {
 	regions := make([]speechRegion, 0, len(spans))
 	compact := 0.0
-	for _, sp := range spans {
+	for i, sp := range spans {
+		if i > 0 {
+			compact += gapPaddingSeconds
+		}
 		d := sp.end - sp.start
 		regions = append(regions, speechRegion{
 			compactStart: compact,
@@ -152,20 +208,7 @@ func padSpan(s span, duration float64) span {
 // the original recording. With no regions — stripping was skipped — it is the
 // identity, so callers need no special case.
 func remapTime(regions []speechRegion, t float64) float64 {
-	if len(regions) == 0 {
-		return t
-	}
-	for _, r := range regions {
-		if t <= r.compactStart+r.dur {
-			offset := t - r.compactStart
-			if offset < 0 {
-				offset = 0
-			}
-			return r.origStart + offset
-		}
-	}
-	last := regions[len(regions)-1]
-	return last.origStart + last.dur
+	return remapTimestamp(regions, t).seconds
 }
 
 // wavFilename swaps a filename's extension for .wav; the silence-stripped audio
@@ -313,16 +356,45 @@ func extractAudio(ctx context.Context, video []byte) ([]byte, error) {
 }
 
 // concatGraph builds an ffmpeg filter_complex that trims each span from the
-// input and concatenates them in order onto one output pad named [out].
+// input and concatenates them in order onto one output pad named [out],
+// inserting gapPaddingSeconds of silence between adjacent spans. The padding
+// is what gives Whisper a phrasing cue: without it the two phrases of a
+// quiet speaker that were 25 seconds apart in the original recording look
+// adjacent to the model and come back as a single segment timestamped at
+// the first phrase — see regionsOf for the matching timeline accounting.
 func concatGraph(spans []span) string {
 	var g strings.Builder
 	for i, s := range spans {
 		fmt.Fprintf(&g, "[0:a]atrim=start=%.3f:end=%.3f,asetpts=N/SR/TB[s%d];",
 			s.start, s.end, i)
 	}
+	gaps := len(spans) - 1
+	if gaps > 0 {
+		// One silent source split N-1 ways so every gap between spans
+		// gets its own pad — concat refuses to read the same labelled
+		// pad twice. asplit's outputs are independent streams of the
+		// same content.
+		fmt.Fprintf(&g,
+			"anullsrc=channel_layout=mono:sample_rate=48000,atrim=duration=%.3f,asetpts=N/SR/TB",
+			gapPaddingSeconds)
+		if gaps == 1 {
+			g.WriteString("[gap0];")
+		} else {
+			g.WriteString(",asplit=")
+			fmt.Fprintf(&g, "%d", gaps)
+			for i := 0; i < gaps; i++ {
+				fmt.Fprintf(&g, "[gap%d]", i)
+			}
+			g.WriteString(";")
+		}
+	}
+	totalParts := len(spans) + gaps
 	for i := range spans {
 		fmt.Fprintf(&g, "[s%d]", i)
+		if i < gaps {
+			fmt.Fprintf(&g, "[gap%d]", i)
+		}
 	}
-	fmt.Fprintf(&g, "concat=n=%d:v=0:a=1[out]", len(spans))
+	fmt.Fprintf(&g, "concat=n=%d:v=0:a=1[out]", totalParts)
 	return g.String()
 }

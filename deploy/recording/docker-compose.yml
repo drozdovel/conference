@@ -1,10 +1,10 @@
 # Recording stack for the dedicated M2 box (10.13.13.2 over WireGuard).
 #
 # M2 runs only the recording pipeline — it has no SFU, no API, no UI. It holds:
-#   livekit-egress    one egress instance dedicated to track-egress captures
-#                     (no live composite). LiveKit dispatches track jobs from
-#                     the SFU on M1 via Redis on M1; egress writes the raw
-#                     per-track files straight to Yandex S3.
+#   livekit-egress    one egress instance dedicated to per-track captures
+#                     (no live composite). LiveKit dispatches jobs from the
+#                     SFU on M1 via Redis on M1; egress writes audio OGG and
+#                     normalized video MP4 files straight to Yandex S3.
 #   meet-worker       the conference binary in --worker mode: claims composite
 #                     render jobs from the composite_jobs queue, downloads the
 #                     captured tracks, runs ffmpeg, uploads the composite MP4,
@@ -23,16 +23,18 @@ services:
     image: livekit/egress:${EGRESS_VERSION:-v1.12.0}
     restart: unless-stopped
     cap_add:
-      - SYS_ADMIN            # headless-Chrome sandbox (unused by track egress
+      - SYS_ADMIN            # headless-Chrome sandbox (unused by per-track egress
                              # but the upstream image expects it on start)
-    shm_size: 512m           # track egress doesn't need the big Chrome shm
+    shm_size: 512m           # per-track egress doesn't need the big Chrome shm
                              # the room-composite path used, but a modest
                              # shm keeps egress happy.
     deploy:
       resources:
         limits:
           cpus: "4.0"
-          memory: 4g
+          memory: 2g         # per-track egress avoids a Chrome room render;
+                             # the remaining 6 GB of the 8 GB box go to the
+                             # meet-worker so a 1080p ffmpeg fits.
     environment:
       EGRESS_CONFIG_BODY: |
         redis:
@@ -42,10 +44,10 @@ services:
         api_secret: ${LIVEKIT_API_SECRET}
         ws_url: ws://10.13.13.1:7880
         insecure: true
-        # No room_composite jobs here — only track egress, which has a
-        # negligible CPU cost. Pinning a low cost lets one egress instance
-        # absorb many simultaneous track-egress requests at once.
+        # No room_composite jobs here. Video captures are TrackComposite MP4
+        # jobs, audio captures are direct TrackEgress Opus/OGG.
         cpu_cost:
+          track_composite_cpu_cost: 1
           track_cpu_cost: 0.2
         logging:
           level: info
@@ -79,9 +81,14 @@ services:
       ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY}
       # Render knobs.
       FFMPEG_THREADS: "6"
-      RECORDING_KEEP_TRACK_CAPTURES: "false"
+      RECORDING_KEEP_TRACK_CAPTURES: "true"
     deploy:
       resources:
         limits:
           cpus: "6.0"
-          memory: 4g
+          memory: 6g         # ffmpeg at 1080p (when a meeting had a screen
+                             # share) with FFMPEG_THREADS=6 + 2-3 vp8 decoders
+                             # in parallel peaks around 4-5 GB. 4 GB was too
+                             # tight and the cgroup OOM-killed ffmpeg. Paired
+                             # with egress dropped to 2 GB above, total
+                             # limits = 8 GB = the M2 box's full RAM.

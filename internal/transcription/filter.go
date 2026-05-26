@@ -1,5 +1,10 @@
 package transcription
 
+import (
+	"strings"
+	"unicode"
+)
+
 // Whisper transcribes silent or noisy audio into confident-sounding text — a
 // well-known failure mode, badly aggravated here because per-participant
 // recording tracks are mostly silence while other people speak. Each segment a
@@ -37,5 +42,19 @@ func filterHallucinations(segs []apiSegment) ([]apiSegment, int) {
 func isHallucination(s apiSegment) bool {
 	return s.NoSpeechProb > maxNoSpeechProb ||
 		s.CompressionRatio > maxCompressionRatio ||
-		s.AvgLogprob < minAvgLogprob
+		s.AvgLogprob < minAvgLogprob ||
+		isPunctuationOnly(s.Text)
+}
+
+func isPunctuationOnly(text string) bool {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return true
+	}
+	for _, r := range text {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return false
+		}
+	}
+	return true
 }

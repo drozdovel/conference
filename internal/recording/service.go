@@ -83,12 +83,15 @@ func (s *Service) LaunchComposite(ctx context.Context, session Session) error {
 	return nil
 }
 
-// CaptureTrack starts a server-side track egress for one published track and
-// records it as a file on the room's active recording session. The cheap
-// capture path used by the offline-composite pipeline — no transcode, no
-// Chrome. A no-op when no recording session is active for the room or when
-// the track is already being captured (idempotent under webhook redelivery,
-// backed by the partial unique index on (session_id, track_sid)).
+// CaptureTrack starts a server-side egress for one published track and records
+// it as a file on the room's active recording session. Audio stays on direct
+// TrackEgress so transcription keeps the original Opus payload. Camera and
+// screen tracks use TrackComposite egress to produce continuous H.264 MP4
+// captures; direct browser video captures can freeze or turn black when a
+// second participant joins, simulcast layers change, or screen sharing starts.
+// A no-op when no recording session is active for the room or when the track is
+// already being captured (idempotent under webhook redelivery, backed by the
+// partial unique index on (session_id, track_sid)).
 func (s *Service) CaptureTrack(ctx context.Context, livekitRoom string, kind FileKind, trackSID, participantIdentity, participantName string) error {
 	session, err := s.repo.ActiveSessionByRoom(ctx, livekitRoom)
 	if errors.Is(err, ErrNotFound) {
@@ -107,7 +110,7 @@ func (s *Service) CaptureTrack(ctx context.Context, livekitRoom string, kind Fil
 	}
 
 	key := s.trackObjectKey(session.LiveKitRoom, session.ID.String(), kind, trackSID)
-	egressID, err := s.lk.StartTrackEgress(ctx, session.LiveKitRoom, trackSID, key, s.s3)
+	egressID, err := s.startCaptureEgress(ctx, session.LiveKitRoom, kind, trackSID, key)
 	if err != nil {
 		return fmt.Errorf("start track egress: %w", err)
 	}
@@ -136,12 +139,22 @@ func (s *Service) CaptureTrack(ctx context.Context, livekitRoom string, kind Fil
 	return nil
 }
 
-// trackObjectKey builds the S3 key for one captured track. LiveKit may
-// substitute its own codec-derived extension into egress webhooks once the
-// file is finalized — the initial extension here is a sane placeholder for
-// LiveKit's defaults (VP8 video → .webm, Opus audio → .ogg).
+func (s *Service) startCaptureEgress(ctx context.Context, room string, kind FileKind, trackSID, key string) (string, error) {
+	switch kind {
+	case KindParticipantAudio:
+		return s.lk.StartTrackEgress(ctx, room, trackSID, key, s.s3)
+	case KindParticipantVideo, KindScreenShare:
+		return s.lk.StartVideoTrackEgress(ctx, room, trackSID, key, s.s3, kind == KindScreenShare)
+	default:
+		return "", fmt.Errorf("unsupported capture kind %q", kind)
+	}
+}
+
+// trackObjectKey builds the S3 key for one captured track. Video captures are
+// normalized TrackComposite MP4 files; audio remains direct Opus/OGG for
+// transcription.
 func (s *Service) trackObjectKey(room, sessionID string, kind FileKind, trackSID string) string {
-	ext := ".webm"
+	ext := ".mp4"
 	if kind == KindParticipantAudio {
 		ext = ".ogg"
 	}
@@ -223,11 +236,10 @@ func egressInfoToUpdate(info *livekit.EgressInfo) EgressUpdate {
 		if size := r.GetSize(); size > 0 {
 			update.SizeBytes = size
 		}
-		// LiveKit egress reports Duration for audio track egress but
-		// leaves it 0 for video track egress (observed empirically). Fall
-		// back to ended_at − started_at when the explicit field is empty,
-		// so downstream code (notably the offline-render filter graph)
-		// has a real interval for every track.
+		// LiveKit egress reports Duration reliably for audio direct egress but
+		// can leave it 0 for video egress. Fall back to ended_at − started_at
+		// when the explicit field is empty, so downstream code (notably the
+		// offline-render filter graph) has a real interval for every track.
 		if dur := r.GetDuration() / int64(time.Millisecond); dur > 0 {
 			update.DurationMS = dur
 		} else if r.GetStartedAt() > 0 && r.GetEndedAt() > 0 {

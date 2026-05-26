@@ -2,13 +2,13 @@
 
 ## Topology — M1 + M2 over WireGuard
 
-Recording moved from a real-time Chrome render to **cheap per-track capture
-on M1 + offline ffmpeg render on M2**. The two boxes split the load:
+Recording moved from a real-time room render to **per-track capture on M1 +
+offline ffmpeg render on M2**. The two boxes split the load:
 
 | Host | Role |
 |---|---|
-| **M1** — `146.185.235.152`, 8 vCPU / 8 GB | CapRover + Postgres + Redis + meet API + LiveKit SFU + LiveKit egress (track captures only) |
-| **M2** — `146.185.235.222`, 8 vCPU / 8 GB | A second LiveKit egress (track captures only) + the `meet --worker` render process: claims composite jobs from `composite_jobs`, runs ffmpeg, writes one composite MP4 to S3, and runs transcription |
+| **M1** — `146.185.235.152`, 8 vCPU / 8 GB | CapRover + Postgres + Redis + meet API + LiveKit SFU + LiveKit egress (per-track captures only) |
+| **M2** — `146.185.235.222`, 8 vCPU / 8 GB | A second LiveKit egress (per-track captures only) + the `meet --worker` render process: claims composite jobs from `composite_jobs`, runs ffmpeg, writes one composite MP4 to S3, and runs transcription |
 
 Wired together by a private WireGuard tunnel on `10.13.13.0/24` (see
 `deploy/wireguard/README.md`). M2 reaches M1's Postgres (`10.13.13.1:5432`),
@@ -23,11 +23,12 @@ fit on the box.
 
 The new pipeline:
 
-1. **During the call**, each published track (camera, screen-share, mic) is
-   captured as-is by a LiveKit track egress — no transcoding, no Chrome,
-   roughly ~0.2 CPU per track. 10 meetings × 5 tracks each ≈ ~10 vCPU
-   spread across two egress instances (one on M1, one on M2 — they share
-   the Redis queue and pick up jobs from either box).
+1. **During the call**, each published track is captured by LiveKit egress:
+   cameras and screen-shares are normalized to H.264 MP4 by TrackComposite
+   egress, while microphones are captured directly as Opus/OGG for
+   transcription. A typical 2-person call with screen share is 3 video egress
+   jobs plus 2 audio jobs, spread across the egress instances on M1 and M2
+   through the shared Redis queue.
 2. **After the call**, a render job goes into the `composite_jobs` table.
    The worker on M2 claims jobs one at a time, runs ffmpeg (~3 CPU per
    render, capped via `FFMPEG_THREADS`), writes the composite MP4, deletes
@@ -48,7 +49,7 @@ So the answer to "10 meetings simultaneously" is:
 | Component | CPU / instance | Memory | Where |
 |---|---|---|---|
 | LiveKit SFU (10 rooms) | ~3-4 | ~2 GB | M1 |
-| LiveKit track egress | ~2-4 under load | ~2 GB | M1 + M2 |
+| LiveKit per-track egress | ~1 CPU per video + ~0.2 per audio | ~2 GB | M1 + M2 |
 | meet API + Postgres + Redis | ~1.5 | ~3 GB | M1 |
 | meet-worker (render) | 6 (one ffmpeg at a time, `FFMPEG_THREADS=6`) | ~3 GB | M2 |
 | OS + buffer | ~1 | ~1 GB | both |
@@ -119,3 +120,23 @@ RECORDING_LIVE_COMPOSITE_ENABLED=false
 …via the CapRover environment editor for the `meet` app, then redeploy.
 Then prune the old single-egress block in `deploy/livekit/docker-compose.yml`
 on M1 — it isn't needed once nothing dispatches room-composite jobs anymore.
+
+### One render at a time — keep ffmpeg off M1
+
+The composite + transcription + summary worker loops run in every process
+that has a `RunWorker` goroutine, and they pull from the same
+`composite_jobs` / `transcripts` rows via `FOR UPDATE SKIP LOCKED`. With
+both M1 (the API process) and M2 (the dedicated worker box) spawning the
+loops, two ffmpeg renders can run concurrently — one per box. M1 has no
+memory headroom for that (SFU + Postgres + Redis + meet API already use
+most of its 8 GB), so an ffmpeg run there competes with the call path.
+
+To make M2 the only renderer, set on M1 via CapRover env editor:
+
+```sh
+RECORDING_INPROCESS_WORKERS_ENABLED=false
+```
+
+…then redeploy `meet`. M1 still receives webhooks and enqueues jobs; M2
+processes them one at a time. Leaves the single-box default (M1 alone)
+untouched — the toggle exists for the split deployment.

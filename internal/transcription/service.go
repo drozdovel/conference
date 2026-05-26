@@ -25,10 +25,12 @@ const (
 	processingHeartbeat = time.Minute
 	workerIdleInterval  = 5 * time.Second
 
-	// Audio chunks may still be uploading when a meeting ends; collectTracks
-	// waits until the chunk count stops growing, or this budget runs out.
-	chunkSettleTimeout  = 2 * time.Minute
-	chunkSettleInterval = 5 * time.Second
+	// "tracks" mode waits this long for every participant_audio egress to
+	// finalize after the meeting ends. Track egresses finalize on
+	// room_finished, usually within seconds; the budget is generous so a slow
+	// S3 finalize on a long meeting doesn't strand the job.
+	participantAudioReadyTimeout  = 5 * time.Minute
+	participantAudioReadyInterval = 5 * time.Second
 
 	// "composite" mode waits this long for the composite-video file to
 	// land — either the legacy live composite egress or the offline ffmpeg
@@ -39,18 +41,28 @@ const (
 	// compositeGapMS: in composite mode, a pause longer than this between a
 	// speaker's words starts a new transcript segment.
 	compositeGapMS = 1500
+	// maxReliableUtteranceSpanSeconds: in tracks mode, Whisper sometimes
+	// returns a segment whose start is anchored near an earlier decoding window
+	// while its end lands on a later phrase after a long silence. Such a segment
+	// sorts too early and appears to overlap unrelated speakers. If the mapped
+	// segment spans longer than this and crosses a long speech-region gap, we
+	// trust the ending speech region for the start timestamp.
+	maxReliableUtteranceSpanSeconds = 12.0
+	// longRegionGapSeconds is the minimum original silent gap between two
+	// detected speech regions that makes a cross-region segment suspicious.
+	longRegionGapSeconds = 5.0
 )
 
 // Service orchestrates post-meeting transcription. In "tracks" mode each
-// participant's browser-recorded audio is transcribed separately and merged;
-// in "composite" mode the single composite-video audio is sent to a diarizing
-// provider (ElevenLabs Scribe) which returns one speaker-attributed transcript.
+// participant's server-side egress audio (one OGG/Opus track per microphone)
+// is transcribed separately and merged onto one timeline; in "composite" mode
+// the single composite-video audio is sent to a diarizing provider (ElevenLabs
+// Scribe) which returns one speaker-attributed transcript.
 type Service struct {
 	repo             *Repository
 	recordings       *recording.Repository
 	sessions         *session.Service
 	s3               *storage.S3
-	s3Prefix         string
 	client           *Client
 	scribe           *ScribeClient
 	composite        bool
@@ -76,15 +88,14 @@ type CompositePendingFunc func(ctx context.Context, roomSessionID uuid.UUID) (bo
 
 // NewService builds a transcription Service. It is inert (Enabled reports
 // false) unless a storage backend and the provider for the active mode are
-// configured. keepAudio retains the per-participant audio chunks after
-// transcription instead of purging them.
-func NewService(repo *Repository, recordings *recording.Repository, sessions *session.Service, s3 *storage.S3, s3Prefix string, client *Client, scribe *ScribeClient, composite, keepAudio bool, log *slog.Logger) *Service {
+// configured. keepAudio retains the per-participant audio files in S3 and in
+// recording_files after transcription instead of purging them.
+func NewService(repo *Repository, recordings *recording.Repository, sessions *session.Service, s3 *storage.S3, client *Client, scribe *ScribeClient, composite, keepAudio bool, log *slog.Logger) *Service {
 	return &Service{
 		repo:       repo,
 		recordings: recordings,
 		sessions:   sessions,
 		s3:         s3,
-		s3Prefix:   s3Prefix,
 		client:     client,
 		scribe:     scribe,
 		composite:  composite,
@@ -224,21 +235,18 @@ func (s *Service) run(ctx context.Context, transcript Transcript) error {
 	return s.runTracks(ctx, transcript)
 }
 
-// runTracks transcribes each participant's browser-recorded audio separately
-// and merges the per-track transcripts onto one timeline.
+// runTracks transcribes each participant's server-side egress audio (one
+// OGG/Opus track per microphone) separately and merges the per-track
+// transcripts onto one timeline. The audio lives in recording_files
+// (kind=participant_audio) and is captured by LiveKit egress regardless of the
+// browser — it survives a mobile flake or a tab close.
 func (s *Service) runTracks(ctx context.Context, transcript Transcript) error {
-	parts, err := s.sessions.MeetingParticipants(ctx, transcript.RoomSessionID)
-	if err != nil {
-		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, truncate(err.Error(), 500))
-		return fmt.Errorf("list participants: %w", err)
-	}
-
-	tracks, err := s.collectTracks(ctx, transcript.RoomSessionID, parts)
+	files, err := s.waitForParticipantAudio(ctx, transcript.RoomSessionID)
 	if err != nil {
 		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, truncate(err.Error(), 500))
 		return err
 	}
-	if len(tracks) == 0 {
+	if len(files) == 0 {
 		s.log.Info("transcription skipped — no participant audio",
 			"roomSession", transcript.RoomSessionID)
 		if err := s.markComplete(ctx, transcript); err != nil {
@@ -247,6 +255,19 @@ func (s *Service) runTracks(ctx context.Context, transcript Transcript) error {
 		return nil
 	}
 
+	// meeting_participants is the trusted name source — it's populated from
+	// the join token in onParticipantJoined, where p.Name reliably carries
+	// the typed display name. recording_files.participant_name comes from
+	// track_published webhook events whose Participant.Name field LiveKit
+	// does not always relay for guests, so we resolve names by identity
+	// here instead of trusting the per-track snapshot.
+	nameByIdentity, err := s.sessions.ParticipantNames(ctx, transcript.RoomSessionID)
+	if err != nil {
+		s.log.Warn("transcription: load participant names",
+			"err", err, "roomSession", transcript.RoomSessionID)
+		nameByIdentity = nil
+	}
+	tracks := buildTracksFromFiles(files, nameByIdentity)
 	segments, transcribed, err := s.transcribeTracks(ctx, tracks)
 	if err != nil {
 		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, truncate(err.Error(), 500))
@@ -263,10 +284,12 @@ func (s *Service) runTracks(ctx context.Context, transcript Transcript) error {
 	s.log.Info("transcription complete", "roomSession", transcript.RoomSessionID,
 		"tracks", len(tracks), "segments", len(segments))
 
-	// The audio chunks exist only as transcription input; purge them once the
+	// The egress OGGs exist only as transcription input; purge them once the
 	// transcript is stored. keepAudio retains them for debugging the pipeline.
+	// The composite worker leaves participant_audio alone — this is the only
+	// place that owns its lifecycle.
 	if !s.keepAudio {
-		s.purgeChunks(ctx, transcript.RoomSessionID, transcribed)
+		s.purgeAudioFiles(ctx, transcribed)
 	} else {
 		s.log.Info("per-participant audio retained (keepAudio)",
 			"roomSession", transcript.RoomSessionID, "tracks", len(transcribed))
@@ -274,17 +297,18 @@ func (s *Service) runTracks(ctx context.Context, transcript Transcript) error {
 	return nil
 }
 
-// runComposite transcribes the meeting's composite-video audio in a single
+// runComposite transcribes the meeting's composite audio mix in a single
 // request through the diarizing provider, which returns one speaker-attributed
-// transcript.
+// transcript. The audio composite (composite.mp3) finishes in minutes — the
+// long video render is on its own queue and not blocking transcription.
 func (s *Service) runComposite(ctx context.Context, transcript Transcript) error {
-	key, err := s.waitForComposite(ctx, transcript.RoomSessionID)
+	key, err := s.waitForCompositeAudio(ctx, transcript.RoomSessionID)
 	if err != nil {
 		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, truncate(err.Error(), 500))
 		return err
 	}
 	if key == "" {
-		s.log.Info("transcription skipped — no composite video",
+		s.log.Info("transcription skipped — no composite audio",
 			"roomSession", transcript.RoomSessionID)
 		if err := s.markComplete(ctx, transcript); err != nil {
 			return fmt.Errorf("finalize empty transcript: %w", err)
@@ -292,15 +316,10 @@ func (s *Service) runComposite(ctx context.Context, transcript Transcript) error
 		return nil
 	}
 
-	video, err := s.s3.Download(ctx, key)
+	audio, err := s.s3.Download(ctx, key)
 	if err != nil {
 		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, "could not load recording")
-		return fmt.Errorf("download composite: %w", err)
-	}
-	audio, err := extractAudio(ctx, video)
-	if err != nil {
-		_ = s.repo.SetStatus(context.Background(), transcript.ID, StatusFailed, "could not read recording audio")
-		return fmt.Errorf("extract composite audio: %w", err)
+		return fmt.Errorf("download composite audio: %w", err)
 	}
 	result, err := s.scribe.Transcribe(ctx, "composite.mp3", audio)
 	if err != nil {
@@ -321,12 +340,12 @@ func (s *Service) runComposite(ctx context.Context, transcript Transcript) error
 	return nil
 }
 
-// waitForComposite waits for the meeting's composite-video file to land —
-// from the live composite egress (recording_files row in starting/active) or
-// the offline ffmpeg render (composite_jobs row in pending/processing). It
-// returns the S3 key once the file is complete, or "" when no composite is
-// going to arrive.
-func (s *Service) waitForComposite(ctx context.Context, roomSessionID uuid.UUID) (string, error) {
+// waitForCompositeAudio waits for the meeting's composite audio mix
+// (composite.mp3) to land. The audio job is the fast sibling of the video
+// composite — finishes in minutes, lives on its own composite_jobs row.
+// The wait returns the S3 key once the row is complete, or "" when no
+// composite is going to arrive.
+func (s *Service) waitForCompositeAudio(ctx context.Context, roomSessionID uuid.UUID) (string, error) {
 	deadline := time.Now().Add(compositeReadyTimeout)
 	for {
 		sessions, err := s.recordings.SessionsByRoomSession(ctx, roomSessionID)
@@ -340,7 +359,7 @@ func (s *Service) waitForComposite(ctx context.Context, roomSessionID uuid.UUID)
 				return "", fmt.Errorf("list recording files: %w", err)
 			}
 			for _, f := range files {
-				if f.Kind != recording.KindCompositeVideo {
+				if f.Kind != recording.KindCompositeAudio {
 					continue
 				}
 				switch f.Status {
@@ -354,7 +373,7 @@ func (s *Service) waitForComposite(ctx context.Context, roomSessionID uuid.UUID)
 			}
 		}
 
-		// The offline path doesn't insert the composite_video row until
+		// The offline path doesn't insert the composite_audio row until
 		// after ffmpeg succeeds, so its in-flight state lives on the
 		// composite_jobs queue, not in recording_files. Ask the queue.
 		if !pending && s.compositePending != nil {
@@ -432,85 +451,123 @@ func sentenceEnd(word string) bool {
 		strings.HasSuffix(word, "?") || strings.HasSuffix(word, "…")
 }
 
-// track is one participant's audio for a meeting: the ordered S3 keys of their
-// uploaded chunks plus the offset of their join from the meeting's start.
+// track is one continuous audio capture for one participant — one row of
+// recording_files (kind=participant_audio). Reconnects produce additional
+// files, each with its own offset on the meeting timeline.
 type track struct {
-	identity  string
-	name      string
-	chunkKeys []string
-	offsetMS  int64
+	identity string
+	name     string
+	fileID   uuid.UUID
+	s3Key    string
+	offsetMS int64
 }
 
-// collectTracks gathers each participant's uploaded audio chunks. Chunks may
-// still be arriving right after a meeting ends, so it waits until the total
-// chunk count stops growing (or the settle budget runs out) before returning.
-func (s *Service) collectTracks(ctx context.Context, roomSessionID uuid.UUID, parts []session.Participant) ([]track, error) {
-	type withChunks struct {
-		p    session.Participant
-		keys []string
-	}
-
-	deadline := time.Now().Add(chunkSettleTimeout)
-	prevTotal := -1
+// waitForParticipantAudio waits until every participant_audio egress for the
+// meeting has reached a terminal state, then returns the rows whose recordings
+// finalized successfully. It returns whatever is ready when the deadline hits,
+// so a single stuck egress doesn't strand the whole meeting.
+func (s *Service) waitForParticipantAudio(ctx context.Context, roomSessionID uuid.UUID) ([]recording.File, error) {
+	deadline := time.Now().Add(participantAudioReadyTimeout)
 	for {
-		var found []withChunks
-		total := 0
-		for _, p := range parts {
-			dir := storage.AudioChunkDir(s.s3Prefix, roomSessionID.String(), p.Identity)
-			keys, err := s.s3.List(ctx, dir)
-			if err != nil {
-				return nil, fmt.Errorf("list audio chunks: %w", err)
-			}
-			if len(keys) == 0 {
-				continue
-			}
-			found = append(found, withChunks{p: p, keys: keys})
-			total += len(keys)
+		files, err := s.recordings.ParticipantAudioByRoomSession(ctx, roomSessionID)
+		if err != nil {
+			return nil, fmt.Errorf("list participant audio: %w", err)
 		}
-
-		if total == prevTotal || time.Now().After(deadline) {
-			// Anchor every track to the earliest joiner, so each speaker's
-			// audio is offset onto one shared meeting timeline.
-			if len(found) == 0 {
-				return nil, nil
-			}
-			origin := found[0].p.JoinedAt
-			for _, f := range found {
-				if f.p.JoinedAt.Before(origin) {
-					origin = f.p.JoinedAt
-				}
-			}
-			tracks := make([]track, 0, len(found))
-			for _, f := range found {
-				offset := f.p.JoinedAt.Sub(origin).Milliseconds()
-				if offset < 0 {
-					offset = 0
-				}
-				tracks = append(tracks, track{
-					identity:  f.p.Identity,
-					name:      trackName(f.p),
-					chunkKeys: f.keys,
-					offsetMS:  offset,
-				})
-			}
-			return tracks, nil
+		ready, pending := splitAudioByStatus(files)
+		if !pending {
+			return ready, nil
 		}
-		prevTotal = total
+		if time.Now().After(deadline) {
+			s.log.Warn("transcription: participant audio wait timed out — transcribing what is ready",
+				"roomSession", roomSessionID, "ready", len(ready))
+			return ready, nil
+		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(chunkSettleInterval):
+		case <-time.After(participantAudioReadyInterval):
 		}
 	}
 }
 
-// trackName is the participant's display name, or their identity when the
-// registry never recorded a name.
-func trackName(p session.Participant) string {
-	if p.Name != "" {
-		return p.Name
+// splitAudioByStatus partitions audio files into the complete ones safe to
+// transcribe and a "pending" flag set when any egress is still in flight.
+func splitAudioByStatus(files []recording.File) (ready []recording.File, pending bool) {
+	for _, f := range files {
+		switch f.Status {
+		case recording.FileComplete:
+			if f.S3Key != "" {
+				ready = append(ready, f)
+			}
+		case recording.FileStarting, recording.FileActive:
+			pending = true
+		}
 	}
-	return p.Identity
+	return ready, pending
+}
+
+// buildTracksFromFiles maps recording_files rows into per-egress tracks anchored
+// on one shared meeting timeline. The earliest started_at across the captures
+// is the meeting origin (t=0); each capture's offsetMS = its own started_at −
+// origin. A reconnect produces another file with a later started_at and lands
+// correctly on the timeline as its own track. nameByIdentity is the trusted
+// identity → display-name map from meeting_participants — passed in so
+// trackName can prefer it over the per-track snapshot.
+func buildTracksFromFiles(files []recording.File, nameByIdentity map[string]string) []track {
+	if len(files) == 0 {
+		return nil
+	}
+	origin := fileStart(files[0])
+	for _, f := range files[1:] {
+		if t := fileStart(f); t.Before(origin) {
+			origin = t
+		}
+	}
+	tracks := make([]track, 0, len(files))
+	for _, f := range files {
+		var offset int64
+		if t := fileStart(f); t.After(origin) {
+			offset = t.Sub(origin).Milliseconds()
+		}
+		tracks = append(tracks, track{
+			identity: f.ParticipantIdentity,
+			name:     trackName(f, nameByIdentity),
+			fileID:   f.ID,
+			s3Key:    f.S3Key,
+			offsetMS: offset,
+		})
+	}
+	return tracks
+}
+
+// fileStart returns the wall-clock start of one capture, falling back to
+// created_at when the egress webhook never delivered a started_at.
+func fileStart(f recording.File) time.Time {
+	if f.StartedAt != nil && !f.StartedAt.IsZero() {
+		return *f.StartedAt
+	}
+	return f.CreatedAt
+}
+
+// trackName resolves the display name to show next to a track's segments.
+// Preference order: meeting_participants table (the trusted snapshot taken
+// at participant_joined, where p.Name is reliable), then the per-track
+// recording_files.participant_name (best-effort from track_published, which
+// LiveKit does not always populate for guests), then the URL-safe identity,
+// and finally a generic placeholder.
+func trackName(f recording.File, nameByIdentity map[string]string) string {
+	if f.ParticipantIdentity != "" {
+		if n, ok := nameByIdentity[f.ParticipantIdentity]; ok && n != "" {
+			return n
+		}
+	}
+	if f.ParticipantName != "" {
+		return f.ParticipantName
+	}
+	if f.ParticipantIdentity != "" {
+		return f.ParticipantIdentity
+	}
+	return "Participant"
 }
 
 // transcribeTracks transcribes every track in parallel and returns the merged
@@ -560,20 +617,25 @@ func (s *Service) transcribeTracks(ctx context.Context, tracks []track) ([]Segme
 }
 
 func (s *Service) transcribeTrack(ctx context.Context, t track) ([]Segment, error) {
-	audio, err := s.downloadChunks(ctx, t.chunkKeys)
+	audio, err := s.s3.Download(ctx, t.s3Key)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("download audio %q: %w", t.s3Key, err)
 	}
 
 	// Strip silence so Whisper does not abandon a 30-second decoding window on
 	// a silent lead-in, then transcribe whatever speech remains (see audio.go).
-	filename := "audio.webm"
+	// LiveKit egress writes Opus into an OGG container — the extension matters
+	// only as a hint to the transcription provider's mime sniffer.
+	filename := "audio.ogg"
 	var regions []speechRegion
 	trimmed, trimRegions, err := stripSilence(ctx, audio)
 	switch {
 	case errors.Is(err, errNoSpeech):
 		s.log.Info("transcription skipped — track has no speech", "identity", t.identity)
 		return nil, nil
+	case errors.Is(err, errNoUsefulTrim):
+		// Keep the original OGG/Opus. On short or barely-trimmed clips the
+		// WAV transcode can hurt recognition more than silence helps it.
 	case err != nil:
 		s.log.Warn("silence strip failed; transcribing original audio",
 			"err", err, "identity", t.identity)
@@ -592,29 +654,22 @@ func (s *Service) transcribeTrack(ctx context.Context, t track) ([]Segment, erro
 	return trackSegments(result, regions, t), nil
 }
 
-// downloadChunks fetches a track's chunks and concatenates them. The chunks of
-// a browser MediaRecorder stream are continuation fragments — joined in order
-// they form one valid media file.
-func (s *Service) downloadChunks(ctx context.Context, keys []string) ([]byte, error) {
-	var buf []byte
-	for _, key := range keys {
-		data, err := s.s3.Download(ctx, key)
-		if err != nil {
-			return nil, fmt.Errorf("download chunk %q: %w", key, err)
-		}
-		buf = append(buf, data...)
-	}
-	return buf, nil
-}
-
-// purgeChunks drops the audio chunks of tracks that were transcribed — they
-// served only as transcription input. Best-effort: the transcript is already
-// stored, so a failed cleanup is logged, not surfaced.
-func (s *Service) purgeChunks(ctx context.Context, roomSessionID uuid.UUID, tracks []track) {
+// purgeAudioFiles drops the per-participant audio captures of every track that
+// was transcribed — both the S3 object and the recording_files row.
+// Best-effort: the transcript is already stored, so a failed cleanup is
+// logged, not surfaced.
+func (s *Service) purgeAudioFiles(ctx context.Context, tracks []track) {
 	for _, t := range tracks {
-		dir := storage.AudioChunkDir(s.s3Prefix, roomSessionID.String(), t.identity)
-		if err := s.s3.DeletePrefix(ctx, dir); err != nil {
-			s.log.Warn("purge transcribed audio chunks", "err", err, "identity", t.identity)
+		if t.s3Key != "" {
+			if err := s.s3.Delete(ctx, t.s3Key); err != nil {
+				s.log.Warn("purge transcribed audio object",
+					"err", err, "key", t.s3Key, "identity", t.identity)
+				continue
+			}
+		}
+		if err := s.recordings.DeleteParticipantAudioFile(ctx, t.fileID); err != nil {
+			s.log.Warn("purge transcribed audio row",
+				"err", err, "file", t.fileID, "identity", t.identity)
 		}
 	}
 }
@@ -632,8 +687,7 @@ func trackSegments(result Result, regions []speechRegion, t track) []Segment {
 		if text == "" {
 			continue
 		}
-		start := remapTime(regions, u.Start)
-		end := remapTime(regions, u.End)
+		start, end := utteranceTimeline(regions, u)
 		if end < start {
 			end = start
 		}
@@ -646,6 +700,61 @@ func trackSegments(result Result, regions []speechRegion, t track) []Segment {
 		})
 	}
 	return out
+}
+
+func utteranceTimeline(regions []speechRegion, u Utterance) (float64, float64) {
+	start := remapTimestamp(regions, u.Start)
+	end := remapTimestamp(regions, u.End)
+	if shouldAnchorToEndingRegion(regions, start, end) {
+		start.seconds = regions[end.region].origStart
+	}
+	return start.seconds, end.seconds
+}
+
+type mappedTimestamp struct {
+	seconds float64
+	region  int
+}
+
+func remapTimestamp(regions []speechRegion, t float64) mappedTimestamp {
+	if len(regions) == 0 {
+		return mappedTimestamp{seconds: t, region: -1}
+	}
+	for i, r := range regions {
+		if t <= r.compactStart+r.dur {
+			offset := t - r.compactStart
+			if offset < 0 {
+				offset = 0
+			}
+			return mappedTimestamp{seconds: r.origStart + offset, region: i}
+		}
+	}
+	last := len(regions) - 1
+	return mappedTimestamp{seconds: regions[last].origStart + regions[last].dur, region: last}
+}
+
+func shouldAnchorToEndingRegion(regions []speechRegion, start, end mappedTimestamp) bool {
+	if start.region < 0 || end.region < 0 || start.region == end.region {
+		return false
+	}
+	if end.region <= start.region {
+		return false
+	}
+	if end.seconds-start.seconds <= maxReliableUtteranceSpanSeconds {
+		return false
+	}
+	return maxOriginalGap(regions, start.region, end.region) >= longRegionGapSeconds
+}
+
+func maxOriginalGap(regions []speechRegion, from, to int) float64 {
+	var longest float64
+	for i := from; i < to; i++ {
+		gap := regions[i+1].origStart - (regions[i].origStart + regions[i].dur)
+		if gap > longest {
+			longest = gap
+		}
+	}
+	return longest
 }
 
 func clampMS(seconds float64) int64 {

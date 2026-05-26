@@ -91,7 +91,7 @@ func run(migrateOnly, workerOnly bool, log *slog.Logger) error {
 	}
 	transcriptionSvc := transcription.NewService(
 		transcription.NewRepository(pool), recording.NewRepository(pool), sessionSvc,
-		s3, cfg.S3.Prefix, transcriptionClient, scribeClient,
+		s3, transcriptionClient, scribeClient,
 		cfg.Transcription.CompositeMode(), cfg.Transcription.KeepAudio, log)
 
 	summaryClient := summary.NewClient(cfg.Summary)
@@ -116,10 +116,12 @@ func run(migrateOnly, workerOnly bool, log *slog.Logger) error {
 		cfg.Recording.CompositeFFmpegThreads,
 		cfg.Recording.KeepTrackCaptures, log)
 
-	// Transcription's composite-mode wait now also polls the offline render
-	// queue; without this, it gives up before ffmpeg finishes (the
-	// composite_video file row is only written at the end of a render).
-	transcriptionSvc.SetCompositePendingCheck(compositeSvc.IsPending)
+	// Transcription's composite-mode wait now polls the audio composite
+	// queue; without this, it gives up before ffmpeg amix finishes (the
+	// composite_audio file row is only written at the end of the audio
+	// render). The video composite is on its own slow queue and does not
+	// gate transcription.
+	transcriptionSvc.SetCompositePendingCheck(compositeSvc.AudioPending)
 
 	// Worker-only mode: skip the HTTP server and the SFU-aware maintenance
 	// loop entirely. The dedicated recording box pulls jobs from the same
@@ -156,9 +158,21 @@ func run(migrateOnly, workerOnly bool, log *slog.Logger) error {
 	maintCtx, stopMaintenance := context.WithCancel(context.Background())
 	defer stopMaintenance()
 	go server.RunMaintenance(maintCtx)
-	go transcriptionSvc.RunWorker(maintCtx)
-	go compositeSvc.RunWorker(maintCtx)
-	go summarySvc.RunWorker(maintCtx)
+	// The composite/transcription/summary workers share their queues across
+	// every process that has a worker loop — both the API process here and
+	// any dedicated `-worker` box (M2) competing for the same rows via
+	// FOR UPDATE SKIP LOCKED. In a split deployment that means two ffmpeg
+	// renders can run concurrently — one on the API box, one on the worker
+	// box — and the API box typically has the SFU + Postgres + Redis on it
+	// already and no memory headroom for ffmpeg. Gate the in-process loop
+	// off there; the dedicated worker still handles the queue.
+	if cfg.Recording.InProcessWorkersEnabled {
+		go transcriptionSvc.RunWorker(maintCtx)
+		go compositeSvc.RunWorker(maintCtx)
+		go summarySvc.RunWorker(maintCtx)
+	} else {
+		log.Info("in-process render workers disabled — relying on a dedicated -worker box")
+	}
 
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddr,

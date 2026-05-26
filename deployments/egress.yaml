@@ -12,6 +12,16 @@ api_secret: confdevsecret_change_in_production_0123456789ab
 ws_url: ws://livekit:7880
 insecure: true
 
+# Audio track egress is cheap (no transcode). Video captures are
+# TrackComposite jobs now: they re-encode each camera/screen track to stable
+# H.264 MP4 and cost materially more CPU, but a 2-participant call with screen
+# share still fits on one 4-CPU replica (3 video jobs + 2 audio jobs). Keeping
+# these costs explicit prevents LiveKit from accepting more work than the
+# recorder can actually run.
+cpu_cost:
+  track_composite_cpu_cost: 1.0
+  track_cpu_cost: 0.2
+
 # Egress reads its log level from `logging.level` (a bare top-level
 # `log_level:` is ignored). Use `debug` when diagnosing recording starts.
 logging:

@@ -108,8 +108,7 @@ func (s *S3) Delete(ctx context.Context, key string) error {
 	return nil
 }
 
-// Upload stores an object. Used to persist browser-recorded audio chunks
-// streamed up by participants during a meeting.
+// Upload stores an object — currently the rendered composite MP4.
 func (s *S3) Upload(ctx context.Context, key, contentType string, data []byte) error {
 	if key == "" {
 		return fmt.Errorf("empty object key")

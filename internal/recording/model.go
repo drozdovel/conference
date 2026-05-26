@@ -23,23 +23,28 @@ const (
 	SessionFailed    SessionStatus = "failed"
 )
 
-// FileKind distinguishes the recorded artifacts: the raw per-track captures
+// FileKind distinguishes the recorded artifacts: the per-track captures
 // taken during the call and the composite video rendered offline from them.
 type FileKind string
 
 const (
 	// KindCompositeVideo is the single mixed MP4 (grid layout, all
-	// participants) — rendered offline by the composite worker from the raw
+	// participants) — rendered offline by the composite worker from the
 	// captures below, not produced by an egress directly.
 	KindCompositeVideo FileKind = "composite_video"
+	// KindCompositeAudio is the single mixed audio MP3 — the fast sibling of
+	// composite_video. The audio mix finishes in minutes, so the host gets a
+	// listenable artifact and transcription can run long before the video
+	// composite finishes (or even if it never does).
+	KindCompositeAudio FileKind = "composite_audio"
 	// KindParticipantAudio is one isolated audio track per participant — used
 	// for transcription, where speaker attribution matters.
 	KindParticipantAudio FileKind = "participant_audio"
 	// KindParticipantVideo is one participant's camera video track, captured
-	// raw (no transcode) as an input to the offline composite render.
+	// as normalized H.264 MP4 for the offline composite render.
 	KindParticipantVideo FileKind = "participant_video"
-	// KindScreenShare is a screen-share video track, captured raw — kept at
-	// its native resolution so shared slides and code stay sharp.
+	// KindScreenShare is a screen-share video track, captured as normalized
+	// H.264 MP4 at 1080p so shared slides and code stay sharp.
 	KindScreenShare FileKind = "screen_share"
 )
 

@@ -16,9 +16,10 @@ import (
 // kicked off when the first participant joins a room.
 const autoRecordStartTimeout = 45 * time.Second
 
-// trackCaptureTimeout bounds one background track-egress dispatch kicked off
-// by a track_published webhook.
-const trackCaptureTimeout = 30 * time.Second
+// trackCaptureTimeout bounds one background per-track egress dispatch kicked
+// off by a track_published webhook. Video uses TrackComposite now, which can
+// take longer to admit than direct audio egress when the egress worker is busy.
+const trackCaptureTimeout = 60 * time.Second
 
 // handleWebhook receives LiveKit server webhooks. The request is verified
 // against the API key/secret before any event is processed.
@@ -127,9 +128,9 @@ func (s *Server) launchCompositeBackground(session recording.Session) {
 	}
 }
 
-// onTrackPublished kicks off a server-side track egress so the offline-render
+// onTrackPublished kicks off a server-side per-track egress so the offline-render
 // pipeline has its per-participant capture — camera, screen-share, or audio.
-// Dispatch runs in a goroutine: the webhook returns immediately, the track
+// Dispatch runs in a goroutine: the webhook returns immediately, the
 // egress follows on its own bounded context. A no-op when S3 is not
 // configured, when no recording session is active, or when the track is a
 // kind we don't capture (egress kind, data tracks, screen-share audio).
@@ -238,7 +239,7 @@ func (s *Server) onRoomFinished(ctx context.Context, livekitRoom string) {
 	if err := s.transcription.TranscribeRoomSession(ctx, sess.ID); err != nil {
 		s.log.Error("session: enqueue transcription", "err", err, "session", sess.ID)
 	}
-	if err := s.composite.EnqueueRender(ctx, sess.ID); err != nil {
-		s.log.Error("session: enqueue composite render", "err", err, "session", sess.ID)
+	if err := s.composite.EnqueueAll(ctx, sess.ID); err != nil {
+		s.log.Error("session: enqueue composite renders", "err", err, "session", sess.ID)
 	}
 }

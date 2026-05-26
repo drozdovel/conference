@@ -100,8 +100,11 @@ func TestPadAndMerge(t *testing.T) {
 }
 
 func TestRemapTime(t *testing.T) {
-	// Two speech spans, [1,5] and [8,10], laid end to end in the stripped audio.
+	// Two speech spans, [1,5] and [8,10], laid end to end in the stripped audio
+	// with gapPaddingSeconds of silence inserted between them — so the second
+	// region starts at compactStart 4+gapPaddingSeconds.
 	regions := regionsOf([]span{{1, 5}, {8, 10}})
+	g := gapPaddingSeconds
 
 	tests := []struct {
 		name    string
@@ -113,7 +116,7 @@ func TestRemapTime(t *testing.T) {
 		{"start of first region", regions, 0, 1},
 		{"inside first region", regions, 2, 3},
 		{"boundary maps to first region end", regions, 4, 5},
-		{"inside second region", regions, 5, 9},
+		{"inside second region", regions, 5 + g, 9},
 		{"past the end clamps to last region", regions, 100, 10},
 	}
 	for _, tc := range tests {
@@ -129,7 +132,7 @@ func TestRegionsOf(t *testing.T) {
 	got := regionsOf([]span{{1, 5}, {8, 10}})
 	want := []speechRegion{
 		{compactStart: 0, origStart: 1, dur: 4},
-		{compactStart: 4, origStart: 8, dur: 2},
+		{compactStart: 4 + gapPaddingSeconds, origStart: 8, dur: 2},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("regionsOf() len = %d, want %d", len(got), len(want))
@@ -140,6 +143,41 @@ func TestRegionsOf(t *testing.T) {
 			!approx(got[i].dur, want[i].dur) {
 			t.Errorf("region %d = %+v, want %+v", i, got[i], want[i])
 		}
+	}
+}
+
+func TestShouldStripSilence(t *testing.T) {
+	tests := []struct {
+		name     string
+		duration float64
+		spans    []span
+		want     bool
+	}{
+		{
+			name:     "short clips use original ogg",
+			duration: 12.37,
+			spans:    []span{{0, 5.54}, {6.38, 12.37}},
+			want:     false,
+		},
+		{
+			name:     "long barely trimmed clips use original ogg",
+			duration: 60,
+			spans:    []span{{0, 57.5}},
+			want:     false,
+		},
+		{
+			name:     "long mostly silent clips are compacted",
+			duration: 38.74,
+			spans:    []span{{0, 5}, {10, 20}, {30, 35}},
+			want:     true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := shouldStripSilence(tc.spans, tc.duration); got != tc.want {
+				t.Fatalf("shouldStripSilence() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -268,11 +306,33 @@ func TestWavFilename(t *testing.T) {
 }
 
 func TestConcatGraph(t *testing.T) {
-	got := concatGraph([]span{{1, 2}, {3, 4.5}})
-	want := "[0:a]atrim=start=1.000:end=2.000,asetpts=N/SR/TB[s0];" +
-		"[0:a]atrim=start=3.000:end=4.500,asetpts=N/SR/TB[s1];" +
-		"[s0][s1]concat=n=2:v=0:a=1[out]"
-	if got != want {
-		t.Errorf("concatGraph()\n got = %q\nwant = %q", got, want)
-	}
+	t.Run("single span — no gap", func(t *testing.T) {
+		got := concatGraph([]span{{1, 2}})
+		want := "[0:a]atrim=start=1.000:end=2.000,asetpts=N/SR/TB[s0];" +
+			"[s0]concat=n=1:v=0:a=1[out]"
+		if got != want {
+			t.Errorf("concatGraph()\n got = %q\nwant = %q", got, want)
+		}
+	})
+	t.Run("two spans — one gap", func(t *testing.T) {
+		got := concatGraph([]span{{1, 2}, {3, 4.5}})
+		want := "[0:a]atrim=start=1.000:end=2.000,asetpts=N/SR/TB[s0];" +
+			"[0:a]atrim=start=3.000:end=4.500,asetpts=N/SR/TB[s1];" +
+			"anullsrc=channel_layout=mono:sample_rate=48000,atrim=duration=0.600,asetpts=N/SR/TB[gap0];" +
+			"[s0][gap0][s1]concat=n=3:v=0:a=1[out]"
+		if got != want {
+			t.Errorf("concatGraph()\n got = %q\nwant = %q", got, want)
+		}
+	})
+	t.Run("three spans — split gap into two pads", func(t *testing.T) {
+		got := concatGraph([]span{{1, 2}, {3, 4}, {5, 6}})
+		want := "[0:a]atrim=start=1.000:end=2.000,asetpts=N/SR/TB[s0];" +
+			"[0:a]atrim=start=3.000:end=4.000,asetpts=N/SR/TB[s1];" +
+			"[0:a]atrim=start=5.000:end=6.000,asetpts=N/SR/TB[s2];" +
+			"anullsrc=channel_layout=mono:sample_rate=48000,atrim=duration=0.600,asetpts=N/SR/TB,asplit=2[gap0][gap1];" +
+			"[s0][gap0][s1][gap1][s2]concat=n=5:v=0:a=1[out]"
+		if got != want {
+			t.Errorf("concatGraph()\n got = %q\nwant = %q", got, want)
+		}
+	})
 }

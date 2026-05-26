@@ -16,15 +16,17 @@ import (
 
 // sessionDetailResponse is one meeting session with everything it produced:
 // its recordings, its in-room chat, (when available) its transcript, AI
-// summary and the status of the offline composite render — surfaced so the
-// UI can show a "processing" placeholder while the render is still in flight.
+// summary and the per-kind composite render jobs — one for the audio mix
+// and one for the video composite — surfaced so the host UI can show a
+// "audio ready / video processing" state while a long video render is in
+// flight without coupling the two.
 type sessionDetailResponse struct {
-	Session      session.Session           `json:"session"`
-	Recordings   []recording.Session       `json:"recordings"`
-	Chat         []session.ChatMessage     `json:"chat"`
-	Transcript   *transcription.Transcript `json:"transcript,omitempty"`
-	Summary      *summary.Summary          `json:"summary,omitempty"`
-	CompositeJob *composite.Job            `json:"compositeJob,omitempty"`
+	Session        session.Session           `json:"session"`
+	Recordings     []recording.Session       `json:"recordings"`
+	Chat           []session.ChatMessage     `json:"chat"`
+	Transcript     *transcription.Transcript `json:"transcript,omitempty"`
+	Summary        *summary.Summary          `json:"summary,omitempty"`
+	CompositeJobs  []composite.Job           `json:"compositeJobs,omitempty"`
 }
 
 // parseSessionFilter parses the status, free-text search, started-at range,
@@ -207,14 +209,11 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("session summary", "err", err, "session", id)
 	}
 
-	job, err := s.composite.ByRoomSession(r.Context(), id)
-	switch {
-	case err == nil:
-		resp.CompositeJob = &job
-	case errors.Is(err, composite.ErrNotFound):
-		// No render job — meeting never recorded, or live composite path.
-	default:
-		s.log.Error("session composite job", "err", err, "session", id)
+	jobs, err := s.composite.ByRoomSession(r.Context(), id)
+	if err != nil {
+		s.log.Error("session composite jobs", "err", err, "session", id)
+	} else if len(jobs) > 0 {
+		resp.CompositeJobs = jobs
 	}
 
 	writeJSON(w, http.StatusOK, resp)

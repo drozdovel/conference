@@ -48,11 +48,19 @@ type RecordingConfig struct {
 	// laptop or a shared host. 0 leaves ffmpeg's default (no -threads flag).
 	CompositeFFmpegThreads int
 	// KeepTrackCaptures retains the per-track raw captures (camera, screen,
-	// audio) after a successful composite render. The default is false —
-	// once the render landed and transcription has consumed the composite,
-	// the raw tracks have served their purpose. Set true if you want the
-	// ability to re-render a meeting with a different layout later.
+	// audio) after a successful composite render. The default is true because
+	// a successful ffmpeg exit can still be visually bad if a browser/egress
+	// bug produced black frames; keeping raw captures is the only way to
+	// re-render after fixing the compositor. Set false to reclaim storage once
+	// the video path is trusted.
 	KeepTrackCaptures bool
+	// InProcessWorkersEnabled lets the API process also claim composite +
+	// transcription + summary jobs from the shared queues. The default true
+	// keeps single-box installs (just M1) working. In a split deployment
+	// where a dedicated `-worker` box (M2) is the only one that should run
+	// ffmpeg renders — so the API box never competes for memory with a
+	// 1080p ffmpeg run — set this false on the API process.
+	InProcessWorkersEnabled bool
 }
 
 // LiveKitConfig holds SFU connection details.
@@ -92,14 +100,16 @@ type TranscriptionConfig struct {
 	// Language is an optional ISO-639-1 hint (e.g. "ru") passed to the
 	// provider. Empty leaves the provider to auto-detect the spoken language.
 	Language string
-	// KeepAudio retains the per-participant audio files after transcription
-	// instead of purging them. Useful while debugging the transcription
-	// pipeline; set false to reclaim the storage once it is trusted.
+	// KeepAudio retains the per-participant audio files (the per-track egress
+	// OGGs in recording_files / S3) after transcription instead of purging
+	// them. Useful while debugging the transcription pipeline; set false to
+	// reclaim storage once it is trusted.
 	KeepAudio bool
 	// Mode selects the transcription pipeline. "tracks" (default) transcribes
-	// each participant's browser-recorded audio separately and merges them;
-	// "composite" sends the single composite-video audio to the diarizing
-	// ElevenLabs Scribe provider and disables the browser recorder.
+	// each participant's server-side egress audio (one OGG/Opus per
+	// microphone) separately and merges them — independent of the browser, so
+	// a flaky mobile client cannot lose the transcript. "composite" sends the
+	// single composite-video audio to the diarizing ElevenLabs Scribe provider.
 	Mode string
 	// Scribe* configure the ElevenLabs Scribe provider used by "composite"
 	// mode. ScribeBaseURL may be the API itself or a reverse proxy; a trailing
@@ -167,9 +177,10 @@ func Load() (Config, error) {
 			ForcePathStyle: envBool("S3_FORCE_PATH_STYLE", false),
 		},
 		Recording: RecordingConfig{
-			LiveCompositeEnabled:   envBool("RECORDING_LIVE_COMPOSITE_ENABLED", true),
-			CompositeFFmpegThreads: envInt("FFMPEG_THREADS", 0),
-			KeepTrackCaptures:      envBool("RECORDING_KEEP_TRACK_CAPTURES", false),
+			LiveCompositeEnabled:    envBool("RECORDING_LIVE_COMPOSITE_ENABLED", true),
+			CompositeFFmpegThreads:  envInt("FFMPEG_THREADS", 0),
+			KeepTrackCaptures:       envBool("RECORDING_KEEP_TRACK_CAPTURES", true),
+			InProcessWorkersEnabled: envBool("RECORDING_INPROCESS_WORKERS_ENABLED", true),
 		},
 		// Provider-agnostic OpenAI-spec endpoint. The COMMON_* fallbacks let a
 		// single block of aggregator credentials be shared with the voice

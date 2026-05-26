@@ -136,9 +136,6 @@ export interface JoinResponse {
   displayName: string
   chatToken: string
   isHost: boolean
-  /** recordAudio asks the browser to record and upload the local microphone
-   *  for transcription. It is off in "composite" transcription mode. */
-  recordAudio: boolean
   /** roomId and hostToken are present only for a host. hostToken is a
    *  room-scoped credential that authorizes the /host control API — it lets
    *  a password-host (who has no company session) run host controls. */
@@ -177,7 +174,12 @@ export interface Participant {
   hasVideo: boolean
 }
 
-export type FileKind = 'composite_video' | 'participant_audio'
+export type FileKind =
+  | 'composite_video'
+  | 'composite_audio'
+  | 'participant_audio'
+  | 'participant_video'
+  | 'screen_share'
 export type FileStatus = 'starting' | 'active' | 'complete' | 'failed' | 'aborted'
 export type SessionStatus = 'active' | 'completed' | 'failed'
 
@@ -325,13 +327,35 @@ export interface Transcript {
 
 export type CompositeJobStatus = 'pending' | 'processing' | 'complete' | 'failed'
 
-/** CompositeJob is the offline-composite render task for a meeting. The UI
- * surfaces a "processing" placeholder while it's still pending or processing
- * — the composite_video file only lands once the render finishes. */
+/** CompositeJobKind names which artifact one job produces. A meeting has one
+ * of each: the audio mix finishes in minutes (and unblocks the transcript +
+ * summary), the video composite runs separately for hours. */
+export type CompositeJobKind = 'audio' | 'video'
+
+/** CompositeJobStage is the in-flight step inside StatusProcessing — what
+ * the worker is doing right now. The UI joins it with `message` (free-text
+ * detail like "ffmpeg t=12:34 / 58:30") and `progressPct` to show concrete
+ * progress instead of an indeterminate spinner. */
+export type CompositeJobStage =
+  | ''
+  | 'queued'
+  | 'waiting_for_captures'
+  | 'downloading'
+  | 'rendering'
+  | 'uploading'
+  | 'done'
+  | 'failed'
+
+/** CompositeJob is one render task for a finished meeting (one row per
+ * kind in composite_jobs). */
 export interface CompositeJob {
   id: string
   roomSessionId: string
+  kind: CompositeJobKind
   status: CompositeJobStatus
+  stage?: CompositeJobStage
+  message?: string
+  progressPct: number
   error?: string
   createdAt: string
   updatedAt: string
@@ -359,5 +383,8 @@ export interface SessionDetail {
   chat: ChatMessage[]
   transcript?: Transcript
   summary?: MeetingSummary
-  compositeJob?: CompositeJob
+  /** compositeJobs are the per-kind render jobs (audio + video). The audio
+   * job is the fast unblocker for transcript + summary; the video job is
+   * independent and may still be processing long after the audio is done. */
+  compositeJobs?: CompositeJob[]
 }

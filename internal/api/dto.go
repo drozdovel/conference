@@ -137,10 +137,6 @@ type joinResponse struct {
 	IsHost      bool   `json:"isHost"`
 	RoomID      string `json:"roomId,omitempty"`
 	HostToken   string `json:"hostToken,omitempty"`
-	// RecordAudio tells the browser to record and upload the participant's
-	// microphone. It is off in "composite" transcription mode, where the
-	// meeting's composite-video audio is transcribed instead.
-	RecordAudio bool `json:"recordAudio"`
 }
 
 // joinResultResponse is the outcome of a public join attempt: a guest is

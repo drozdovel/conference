@@ -17,7 +17,6 @@ import { HostPanel } from '@/components/room/HostPanel'
 import { SessionLabelButton } from '@/components/room/SessionLabelButton'
 import { useRecordingState } from '@/components/room/useRecordingState'
 import { useRoomChat } from '@/components/room/useRoomChat'
-import { useAudioRecorder } from '@/components/room/useAudioRecorder'
 import { useLobby } from '@/components/room/useLobby'
 import type { JoinOptions } from '@/components/room/PreJoin'
 
@@ -29,17 +28,10 @@ interface Props {
 
 // Camera publishing: two simulcast layers — high (720p, ~1.5 Mbps) and mid
 // (540p, ~600 kbps). Live viewers stay adaptive between the two — a phone on
-// 3G drops to 540p, a desktop on cable gets 720p. Track egress (which can't
-// signal a layer preference) ends up on the lowest published layer — 540p
-// instead of the default low's ~180p — so the recording's camera tile is
-// noticeably better than the LiveKit default. dynacast stays off so both
-// layers are always being forwarded, regardless of who is watching.
-//
-// The genuine fix for "adaptive live AND 720p recording at the same time" is
-// a Chrome-based egress (TrackComposite/RoomComposite) which can subscribe at
-// high quality — at ~2-3 cores per recording, which defeats the whole point
-// of moving off the live composite. The two-layer trade is the right balance
-// for the MVP.
+// 3G drops to 540p, a desktop on cable gets 720p. dynacast stays off so the
+// server always has the layers needed by viewers and by the recording egress.
+// Recording video is captured server-side as TrackComposite MP4, so it is no
+// longer tied to direct RTP/WebM behavior during joins and screen sharing.
 const roomOptions = {
   adaptiveStream: true,
   dynacast: false,
@@ -96,10 +88,6 @@ function Stage({ session }: { session: JoinResponse }) {
   // Mounted unconditionally so incoming chat is never missed while the panel
   // is closed — it only counts unread messages and toasts a preview instead.
   const chat = useRoomChat(chatOpen, () => setChatOpen(true))
-  // Record this participant's microphone in the browser and stream it to the
-  // backend in chunks — the audio source for "tracks"-mode transcription.
-  // Disabled in "composite" mode, where the composite video is transcribed.
-  useAudioRecorder(session.roomName, session.chatToken, session.recordAudio)
   // Mounted unconditionally too, so a guest's arrival chimes and the waiting
   // count updates even while the host panel is closed.
   const lobby = useLobby(hostToken)

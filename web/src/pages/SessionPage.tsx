@@ -8,7 +8,9 @@ import { Button } from '@/components/ui/button'
 import { PageSpinner, Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SessionVideo } from '@/components/session/SessionVideo'
+import { SessionAudio } from '@/components/session/SessionAudio'
 import { SessionInfo } from '@/components/session/SessionInfo'
+import { SessionProcessing } from '@/components/session/SessionProcessing'
 import { SessionSummary } from '@/components/session/SessionSummary'
 import { SessionTranscript } from '@/components/session/SessionTranscript'
 import { SessionChat } from '@/components/session/SessionChat'
@@ -45,19 +47,19 @@ export function SessionPage() {
     void load()
   }, [load])
 
-  // While a transcript, composite render or summary is still in flight, poll
-  // until it settles — the UI shows a "processing" placeholder during that
-  // window and needs to know when to swap it for the real artifact.
+  // While a transcript, any composite render or summary is still in flight,
+  // poll until it settles — the UI shows a "processing" placeholder during
+  // that window and needs to know when to swap it for the real artifact.
+  const audioJob = detail?.compositeJobs?.find((j) => j.kind === 'audio')
+  const videoJob = detail?.compositeJobs?.find((j) => j.kind === 'video')
   const transcriptStatus = detail?.transcript?.status
-  const compositeStatus = detail?.compositeJob?.status
   const summaryStatus = detail?.summary?.status
+  const inFlight = (s?: string) => s === 'pending' || s === 'processing'
   const pending =
-    transcriptStatus === 'pending' ||
-    transcriptStatus === 'processing' ||
-    compositeStatus === 'pending' ||
-    compositeStatus === 'processing' ||
-    summaryStatus === 'pending' ||
-    summaryStatus === 'processing'
+    inFlight(transcriptStatus) ||
+    inFlight(audioJob?.status) ||
+    inFlight(videoJob?.status) ||
+    inFlight(summaryStatus)
   useEffect(() => {
     if (!pending) return
     const timer = setInterval(() => void load(), POLL_MS)
@@ -69,6 +71,13 @@ export function SessionPage() {
       detail?.recordings
         .flatMap((r) => r.files ?? [])
         .find((f) => f.kind === 'composite_video' && f.status === 'complete'),
+    [detail],
+  )
+  const compositeAudio = useMemo(
+    () =>
+      detail?.recordings
+        .flatMap((r) => r.files ?? [])
+        .find((f) => f.kind === 'composite_audio' && f.status === 'complete'),
     [detail],
   )
 
@@ -181,8 +190,18 @@ export function SessionPage() {
         </Button>
       </div>
 
+      <SessionProcessing
+        audioJob={audioJob}
+        videoJob={videoJob}
+        transcript={detail.transcript}
+        summary={detail.summary}
+      />
+
       <div className="grid gap-5 lg:grid-cols-[1.6fr_1fr]">
-        <SessionVideo file={compositeVideo} compositeJob={detail.compositeJob} />
+        <div className="flex flex-col gap-3">
+          <SessionVideo file={compositeVideo} compositeJob={videoJob} />
+          <SessionAudio file={compositeAudio} job={audioJob} />
+        </div>
         <SessionInfo detail={detail} onSaveLabel={saveLabel} />
       </div>
 

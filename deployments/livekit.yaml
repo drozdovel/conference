@@ -6,8 +6,15 @@ log_level: info
 
 rtc:
   tcp_port: 7881
-  port_range_start: 50000
-  port_range_end: 50019
+  # All WebRTC media muxed onto one UDP port (matches the production config
+  # in deploy/livekit/docker-compose.yml). The previous 50000-50019 range
+  # was only 20 ports, and each participant *plus each recording egress* consumes
+  # ICE candidates from it (egresses join the room as LiveKit participants).
+  # A 2-user call with video + screen-share already needs 5 recording egresses
+  # on top of the 2 humans → 7 ICE peers competing for 20 ports, and later
+  # subscriptions fail with "could not connect after timeout". Single-port
+  # mux has no such pool.
+  udp_port: 7882
   # Local dev: clients reach the SFU on localhost, no NAT traversal needed.
   use_external_ip: false
 

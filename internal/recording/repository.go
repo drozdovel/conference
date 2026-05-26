@@ -179,6 +179,38 @@ func (r *Repository) FilesBySession(ctx context.Context, sessionID uuid.UUID) ([
 	return out, rows.Err()
 }
 
+// ParticipantAudioByRoomSession returns every per-participant audio file
+// captured for a meeting session, across all of its recording sessions. Used by
+// transcription as its input — each row points at a server-side egress
+// OGG/Opus track in S3. The transcription wait loop inspects the statuses to
+// know when every egress has finalized.
+func (r *Repository) ParticipantAudioByRoomSession(ctx context.Context, roomSessionID uuid.UUID) ([]File, error) {
+	// fileColumns shares unqualified names (id, session_id, started_at, …) with
+	// recording_sessions; the join needs every file column explicitly prefixed.
+	rows, err := r.pool.Query(ctx, `
+		SELECT f.id, f.session_id, f.egress_id, f.kind, f.participant_identity,
+		       f.participant_name, f.track_sid, f.status, f.s3_key, f.size_bytes,
+		       f.duration_ms, f.started_at, f.ended_at, f.created_at
+		FROM recording_files f
+		JOIN recording_sessions rs ON rs.id = f.session_id
+		WHERE rs.room_session_id = $1
+		  AND f.kind = 'participant_audio'
+		ORDER BY f.started_at NULLS LAST, f.created_at`, roomSessionID)
+	if err != nil {
+		return nil, fmt.Errorf("query participant audio: %w", err)
+	}
+	defer rows.Close()
+	out := []File{}
+	for rows.Next() {
+		f, err := scanFile(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // DeleteParticipantAudioFile removes one participant-audio file row. The kind
 // guard makes it impossible to ever drop the composite video through this path:
 // per-participant audio exists only as transcription input and is discarded

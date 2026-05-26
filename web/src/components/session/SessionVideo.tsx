@@ -40,8 +40,15 @@ export function SessionVideo({ file, compositeJob }: Props) {
       return (
         <Placeholder>
           <Spinner />
-          <span>Запись обрабатывается…</span>
-          <span className="text-xs">Готовое видео появится здесь по окончании рендера.</span>
+          <span>{stageLabel(compositeJob)}</span>
+          {compositeJob?.message ? (
+            <span className="text-xs">{compositeJob.message}</span>
+          ) : (
+            <span className="text-xs">Готовое видео появится здесь по окончании рендера.</span>
+          )}
+          {compositeJob && compositeJob.progressPct > 0 ? (
+            <ProgressBar pct={compositeJob.progressPct} />
+          ) : null}
         </Placeholder>
       )
     }
@@ -100,6 +107,33 @@ function Placeholder({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex aspect-video max-h-[70vh] w-full min-w-0 flex-col items-center justify-center gap-2 rounded-xl border border-border bg-card text-sm text-muted-foreground">
       {children}
+    </div>
+  )
+}
+
+function stageLabel(job?: CompositeJob): string {
+  switch (job?.stage) {
+    case 'waiting_for_captures':
+      return 'Ждём, пока запись завершится…'
+    case 'downloading':
+      return 'Скачиваем дорожки…'
+    case 'rendering':
+      return 'Собираем видео…'
+    case 'uploading':
+      return 'Загружаем в хранилище…'
+    default:
+      return 'Запись обрабатывается…'
+  }
+}
+
+function ProgressBar({ pct }: { pct: number }) {
+  const clamped = Math.max(0, Math.min(100, pct))
+  return (
+    <div className="mt-1 h-1 w-40 overflow-hidden rounded-full bg-muted">
+      <div
+        className="h-full rounded-full bg-primary transition-[width] duration-500"
+        style={{ width: `${clamped}%` }}
+      />
     </div>
   )
 }

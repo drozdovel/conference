@@ -96,9 +96,20 @@ services:
         api_secret: ${LIVEKIT_API_SECRET}
         ws_url: ws://livekit-server:7880
         insecure: true
-        # Pin the composite cost so each 4-CPU replica admits exactly one job.
+        # Cost model:
+        #   room_composite_cpu_cost: 3   — a room-composite job uses 3 CPU
+        #     out of the 4-CPU replica budget, so each replica admits exactly
+        #     one composite render at a time (no oversubscription, no quality
+        #     hits under load).
+        #   track_composite_cpu_cost: 1  — camera/screen captures now use
+        #     TrackComposite egress, which re-encodes to stable H.264 MP4. A
+        #     normal 2-participant meeting with screen share uses 3 of these.
+        #   track_cpu_cost: 0.2          — audio still uses direct TrackEgress
+        #     for low-cost Opus/OGG capture and transcription.
         cpu_cost:
           room_composite_cpu_cost: 3
+          track_composite_cpu_cost: 1
+          track_cpu_cost: 0.2
         logging:
           level: info
     networks:

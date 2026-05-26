@@ -80,6 +80,10 @@ services:
       TRANSCRIPTION_MODE: ${TRANSCRIPTION_MODE:-composite}
       ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY}
       ELEVENLABS_API_BASE: ${ELEVENLABS_API_BASE:-https://elevenlabs.botamin-proxy.ru}
+      # Post-meeting summary provider — the summary worker lives on M2 too.
+      SUMMARY_BASE_URL: ${SUMMARY_BASE_URL}
+      SUMMARY_API_KEY: ${SUMMARY_API_KEY}
+      SUMMARY_MODEL: ${SUMMARY_MODEL:-qwen/qwen3-30b-a3b}
       # Render knobs.
       FFMPEG_THREADS: "6"
       RECORDING_KEEP_TRACK_CAPTURES: "true"

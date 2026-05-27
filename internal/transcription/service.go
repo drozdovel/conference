@@ -623,35 +623,49 @@ func (s *Service) transcribeTrack(ctx context.Context, t track) ([]Segment, erro
 	}
 
 	// Strip silence so Whisper does not abandon a 30-second decoding window on
-	// a silent lead-in, then transcribe whatever speech remains (see audio.go).
-	// LiveKit egress writes Opus into an OGG container — the extension matters
-	// only as a hint to the transcription provider's mime sniffer.
-	filename := "audio.ogg"
-	var regions []speechRegion
-	trimmed, trimRegions, err := stripSilence(ctx, audio)
+	// a silent lead-in, and split the result into chunks ≤ maxChunkBytes so a
+	// long meeting does not blow past the provider's per-request upload limit
+	// (see audio.go). LiveKit egress writes Opus into an OGG container — the
+	// extension matters only as a hint to the provider's mime sniffer.
+	chunks, err := prepareChunks(ctx, audio)
 	switch {
 	case errors.Is(err, errNoSpeech):
 		s.log.Info("transcription skipped — track has no speech", "identity", t.identity)
 		return nil, nil
-	case errors.Is(err, errNoUsefulTrim):
-		// Keep the original OGG/Opus. On short or barely-trimmed clips the
-		// WAV transcode can hurt recognition more than silence helps it.
 	case err != nil:
-		s.log.Warn("silence strip failed; transcribing original audio",
+		s.log.Warn("audio prep failed; transcribing original audio as a single request",
 			"err", err, "identity", t.identity)
-	default:
-		audio, regions, filename = trimmed, trimRegions, "audio.wav"
+		chunks = []audioChunk{{filename: "audio.ogg", audio: audio}}
 	}
 
-	result, err := s.client.Transcribe(ctx, filename, audio)
-	if err != nil {
-		return nil, err
+	var (
+		segments  []Segment
+		succeeded int
+		firstErr  error
+	)
+	for i, c := range chunks {
+		result, err := s.client.Transcribe(ctx, c.filename, c.audio)
+		if err != nil {
+			s.log.Warn("transcribe audio chunk failed",
+				"err", err, "identity", t.identity,
+				"chunk", i+1, "of", len(chunks), "bytes", len(c.audio))
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		succeeded++
+		if result.Dropped > 0 {
+			s.log.Info("dropped hallucinated transcription segments",
+				"dropped", result.Dropped, "identity", t.identity,
+				"chunk", i+1, "of", len(chunks))
+		}
+		segments = append(segments, trackSegments(result, c.regions, t)...)
 	}
-	if result.Dropped > 0 {
-		s.log.Info("dropped hallucinated transcription segments",
-			"dropped", result.Dropped, "identity", t.identity)
+	if succeeded == 0 && firstErr != nil {
+		return nil, firstErr
 	}
-	return trackSegments(result, regions, t), nil
+	return segments, nil
 }
 
 // purgeAudioFiles drops the per-participant audio captures of every track that

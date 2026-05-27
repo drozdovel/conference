@@ -83,24 +83,24 @@ func transcribeRealAudio(t *testing.T, client *Client, audioPath string, offsetM
 		t.Fatalf("read audio: %v", err)
 	}
 
-	filename := "audio.ogg"
-	var regions []speechRegion
-	trimmed, trimRegions, err := stripSilence(context.Background(), audio)
+	chunks, err := prepareChunks(context.Background(), audio)
 	switch {
 	case errors.Is(err, errNoSpeech):
 		t.Fatal("audio contains no speech")
-	case errors.Is(err, errNoUsefulTrim):
 	case err != nil:
-		t.Fatalf("strip silence: %v", err)
-	default:
-		audio, regions, filename = trimmed, trimRegions, "audio.wav"
+		t.Fatalf("prepare chunks: %v", err)
 	}
 
-	result, err := client.Transcribe(context.Background(), filename, audio)
-	if err != nil {
-		t.Fatalf("transcribe: %v", err)
+	var segments []Segment
+	tk := track{name: name, offsetMS: offsetMS}
+	for i, c := range chunks {
+		result, err := client.Transcribe(context.Background(), c.filename, c.audio)
+		if err != nil {
+			t.Fatalf("transcribe chunk %d/%d: %v", i+1, len(chunks), err)
+		}
+		segments = append(segments, trackSegments(result, c.regions, tk)...)
 	}
-	return trackSegments(result, regions, track{name: name, offsetMS: offsetMS})
+	return segments
 }
 
 func assertSegmentStartsAfter(t *testing.T, segments []Segment, wantText string, minStartMS int64) {

@@ -305,6 +305,72 @@ func TestWavFilename(t *testing.T) {
 	}
 }
 
+func TestSplitSpansForChunks(t *testing.T) {
+	const bps = 32000 // pcm_s16le 16 kHz mono
+	const gap = gapPaddingSeconds
+
+	t.Run("single short span — one batch", func(t *testing.T) {
+		got := splitSpansForChunks([]span{{0, 5}}, 320_000 /* ~10s */, bps, gap)
+		want := [][]span{{{0, 5}}}
+		if !batchesEqual(got, want) {
+			t.Errorf("batches = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("spans fit inside one batch with gap padding", func(t *testing.T) {
+		// 5 + gap + 5 = 10.6s; budget 12s ⇒ one batch.
+		got := splitSpansForChunks([]span{{0, 5}, {10, 15}}, 12*bps, bps, gap)
+		want := [][]span{{{0, 5}, {10, 15}}}
+		if !batchesEqual(got, want) {
+			t.Errorf("batches = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("spans overflow into separate batches", func(t *testing.T) {
+		// 5 + gap + 5 = 10.6s > 8s budget ⇒ each span lands in its own batch.
+		got := splitSpansForChunks([]span{{0, 5}, {10, 15}, {20, 25}}, 8*bps, bps, gap)
+		want := [][]span{{{0, 5}}, {{10, 15}}, {{20, 25}}}
+		if !batchesEqual(got, want) {
+			t.Errorf("batches = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("single span larger than budget is sliced into sub-spans", func(t *testing.T) {
+		got := splitSpansForChunks([]span{{0, 30}}, 10*bps, bps, gap)
+		want := [][]span{{{0, 10}}, {{10, 20}}, {{20, 30}}}
+		if !batchesEqual(got, want) {
+			t.Errorf("batches = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("oversized span flushes the pending batch first", func(t *testing.T) {
+		// Pack 5s, then a 25s span exceeds the 10s budget ⇒ flush, then slice.
+		got := splitSpansForChunks([]span{{0, 5}, {10, 35}}, 10*bps, bps, gap)
+		want := [][]span{{{0, 5}}, {{10, 20}}, {{20, 30}}, {{30, 35}}}
+		if !batchesEqual(got, want) {
+			t.Errorf("batches = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("empty input returns nil", func(t *testing.T) {
+		if got := splitSpansForChunks(nil, 1<<20, bps, gap); got != nil {
+			t.Errorf("batches = %v, want nil", got)
+		}
+	})
+}
+
+func batchesEqual(a, b [][]span) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if !spansEqual(a[i], b[i]) {
+			return false
+		}
+	}
+	return true
+}
+
 func TestConcatGraph(t *testing.T) {
 	t.Run("single span — no gap", func(t *testing.T) {
 		got := concatGraph([]span{{1, 2}})

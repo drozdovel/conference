@@ -59,14 +59,29 @@ const (
 	// maxSilenceStripRetainedRatio: require at least 20% reduction before
 	// replacing the original capture with the compacted WAV.
 	maxSilenceStripRetainedRatio = 0.8
+	// maxChunkBytes caps every per-request audio payload. Whisper providers
+	// (Groq, OpenAI) reject uploads above ~25 MB with HTTP 413; we keep a
+	// safety margin for the multipart form overhead.
+	maxChunkBytes = 20 << 20
+	// wavBytesPerSecond is the data rate of pcm_s16le 16 kHz mono — the
+	// output of trimToSpans. Used to estimate a batch's final WAV size from
+	// its compacted-speech duration.
+	wavBytesPerSecond = 16000 * 2
 )
 
 // errNoSpeech reports that an audio file held no speech worth transcribing.
 var errNoSpeech = errors.New("audio contains no speech")
 
-// errNoUsefulTrim reports that the audio has speech but silence stripping
-// would not materially help transcription; callers should use the original.
-var errNoUsefulTrim = errors.New("audio has no useful silence trim")
+// audioChunk is one piece of audio ready for a single transcription API call.
+// regions maps every timestamp inside this chunk back onto the original
+// recording's timeline; an empty regions slice means the chunk's clock
+// equals the original's (used when the original audio is forwarded as one
+// piece without silence stripping).
+type audioChunk struct {
+	filename string
+	audio    []byte
+	regions  []speechRegion
+}
 
 // span is a [start, end] stretch of time, in seconds.
 type span struct {
@@ -82,28 +97,144 @@ type speechRegion struct {
 	dur          float64 // span length in seconds
 }
 
-// stripSilence removes silent stretches from an audio file and returns the
-// compacted audio (16 kHz mono WAV) together with the regions needed to map
-// transcription timestamps back onto the original recording. It returns
-// errNoSpeech when the file holds no speech; any other error means the caller
-// should fall back to transcribing the original audio unchanged.
-func stripSilence(ctx context.Context, audio []byte) ([]byte, []speechRegion, error) {
+// prepareChunks turns a per-participant audio capture into one or more
+// transcription-ready chunks that each fit under maxChunkBytes (provider
+// upload limit). Two paths share the result type:
+//
+//   - silence-stripped WAV: every chunk is one ffmpeg-built pcm_s16le 16 kHz
+//     mono WAV whose [start, end] segments were batched so the encoded WAV
+//     does not exceed the byte budget. Each chunk's regions map its own
+//     compact clock onto the original recording.
+//   - OGG passthrough: when stripping would not materially help (short or
+//     mostly-speech captures), the original OGG/Opus is sent unchanged when
+//     it already fits; otherwise it is sliced losslessly with `-c:a copy`
+//     into time-equal pieces, each carrying a single region for the
+//     compact -> original mapping.
+//
+// Returns errNoSpeech when the capture holds no speech worth transcribing.
+// Any other error means the caller should fall back to sending the original
+// audio as a single best-effort request.
+func prepareChunks(ctx context.Context, audio []byte) ([]audioChunk, error) {
 	silences, duration, err := detectSilence(ctx, audio)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	spans := padAndMerge(speechSpans(silences, duration), duration)
 	if len(spans) == 0 {
-		return nil, nil, errNoSpeech
+		return nil, errNoSpeech
 	}
 	if !shouldStripSilence(spans, duration) {
-		return nil, nil, errNoUsefulTrim
+		return chunkOgg(ctx, audio, duration)
 	}
-	trimmed, err := trimToSpans(ctx, audio, spans)
-	if err != nil {
-		return nil, nil, err
+	return chunkStrippedWav(ctx, audio, spans)
+}
+
+// chunkStrippedWav slices the speech spans into batches whose compacted WAV
+// stays under maxChunkBytes, then renders one WAV per batch with the existing
+// silence-stripping pipeline. Each chunk's regions describe its own compact
+// clock — so utterance timestamps from that chunk map directly onto the
+// original recording.
+func chunkStrippedWav(ctx context.Context, audio []byte, spans []span) ([]audioChunk, error) {
+	batches := splitSpansForChunks(spans, maxChunkBytes, wavBytesPerSecond, gapPaddingSeconds)
+	chunks := make([]audioChunk, 0, len(batches))
+	for _, batch := range batches {
+		trimmed, err := trimToSpans(ctx, audio, batch)
+		if err != nil {
+			return nil, err
+		}
+		chunks = append(chunks, audioChunk{
+			filename: "audio.wav",
+			audio:    trimmed,
+			regions:  regionsOf(batch),
+		})
 	}
-	return trimmed, regionsOf(spans), nil
+	return chunks, nil
+}
+
+// chunkOgg forwards the original capture untouched when it already fits the
+// per-request budget, and otherwise slices it losslessly (`ffmpeg -c:a copy`)
+// into time-equal pieces. Each piece carries a single region that anchors its
+// internal clock at its position on the original recording.
+func chunkOgg(ctx context.Context, audio []byte, duration float64) ([]audioChunk, error) {
+	if len(audio) <= maxChunkBytes {
+		return []audioChunk{{filename: "audio.ogg", audio: audio}}, nil
+	}
+	n := (len(audio) + maxChunkBytes - 1) / maxChunkBytes
+	chunkDur := duration / float64(n)
+	chunks := make([]audioChunk, 0, n)
+	for i := 0; i < n; i++ {
+		start := chunkDur * float64(i)
+		end := chunkDur * float64(i+1)
+		if i == n-1 {
+			end = duration
+		}
+		sliced, err := sliceOgg(ctx, audio, start, end)
+		if err != nil {
+			return nil, fmt.Errorf("slice ogg chunk %d/%d: %w", i+1, n, err)
+		}
+		chunks = append(chunks, audioChunk{
+			filename: "audio.ogg",
+			audio:    sliced,
+			regions:  []speechRegion{{compactStart: 0, origStart: start, dur: end - start}},
+		})
+	}
+	return chunks, nil
+}
+
+// splitSpansForChunks packs speech spans into batches such that each batch's
+// compacted WAV stays at or below maxBytes. The size of a batch matches
+// compactedDuration: spans plus one gapSeconds of inserted silence between
+// adjacent spans (trimToSpans pads the gaps so Whisper hears two phrases
+// instead of one). A single span larger than the per-chunk budget is itself
+// sliced into time-aligned sub-spans — a rare case (only continuous speech
+// without any silence longer than the per-chunk seconds budget) where a word
+// may straddle a sub-span boundary.
+func splitSpansForChunks(spans []span, maxBytes, bytesPerSecond int, gapSeconds float64) [][]span {
+	if len(spans) == 0 {
+		return nil
+	}
+	maxSeconds := float64(maxBytes) / float64(bytesPerSecond)
+	var (
+		batches []([]span)
+		current []span
+		filled  float64
+	)
+	flush := func() {
+		if len(current) > 0 {
+			batches = append(batches, current)
+			current = nil
+			filled = 0
+		}
+	}
+	for _, sp := range spans {
+		d := sp.end - sp.start
+		if d > maxSeconds {
+			flush()
+			for cursor := sp.start; cursor < sp.end; {
+				end := cursor + maxSeconds
+				if end > sp.end {
+					end = sp.end
+				}
+				batches = append(batches, []span{{cursor, end}})
+				cursor = end
+			}
+			continue
+		}
+		add := d
+		if len(current) > 0 {
+			add += gapSeconds
+		}
+		if filled+add > maxSeconds {
+			flush()
+			current = []span{sp}
+			filled = d
+			continue
+		}
+		current = append(current, sp)
+		filled += add
+	}
+	flush()
+	return batches
 }
 
 func shouldStripSilence(spans []span, duration float64) bool {
@@ -320,6 +451,45 @@ func trimToSpans(ctx context.Context, audio []byte, spans []span) ([]byte, error
 		return nil, errors.New("ffmpeg produced empty audio")
 	}
 	return trimmed, nil
+}
+
+// sliceOgg extracts [start, end] seconds of an OGG/Opus capture without
+// re-encoding (`-c:a copy`), so audio quality is preserved bit-for-bit and the
+// slice cost is just packet repackaging. Cut accuracy is one Opus packet
+// (~20 ms): a word that straddles the boundary may land in either chunk.
+func sliceOgg(ctx context.Context, audio []byte, start, end float64) ([]byte, error) {
+	if end <= start {
+		return nil, fmt.Errorf("invalid slice range [%.3f, %.3f]", start, end)
+	}
+	tmp, err := os.CreateTemp("", "ogg-slice-*.ogg")
+	if err != nil {
+		return nil, fmt.Errorf("create temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if _, err := tmp.Write(audio); err != nil {
+		tmp.Close()
+		return nil, fmt.Errorf("write temp audio: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return nil, fmt.Errorf("close temp audio: %w", err)
+	}
+
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-nostdin", "-y",
+		"-ss", fmt.Sprintf("%.3f", start),
+		"-t", fmt.Sprintf("%.3f", end-start),
+		"-i", tmpName,
+		"-c:a", "copy", "-f", "ogg", "pipe:1")
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("ffmpeg slice ogg: %w (%s)", err, truncate(stderr.String(), 200))
+	}
+	if stdout.Len() == 0 {
+		return nil, errors.New("ffmpeg produced empty audio")
+	}
+	return stdout.Bytes(), nil
 }
 
 // extractAudio strips the audio out of a video file as a compact mono MP3 —

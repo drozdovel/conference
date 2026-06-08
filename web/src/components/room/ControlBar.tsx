@@ -78,7 +78,13 @@ export function ControlBar({
         variant={isScreenShareEnabled ? 'default' : 'secondary'}
         size="icon"
         disabled={busy}
-        onClick={() => guard(() => localParticipant.setScreenShareEnabled(!isScreenShareEnabled))}
+        // audio: true requests the tab/system audio alongside the video, so a
+        // user demoing a video or call shares its sound too — the browser shows
+        // a "Share audio" checkbox in the picker. The captured track arrives as
+        // Track.Source.ScreenShareAudio and is played by RoomAudioRenderer.
+        onClick={() =>
+          guard(() => localParticipant.setScreenShareEnabled(!isScreenShareEnabled, { audio: true }))
+        }
         title={isScreenShareEnabled ? 'Остановить демонстрацию' : 'Демонстрация экрана'}
       >
         <MonitorUp className="h-4 w-4" />

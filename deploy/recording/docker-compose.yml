@@ -77,7 +77,13 @@ services:
       TRANSCRIPTION_BASE_URL: ${TRANSCRIPTION_BASE_URL}
       TRANSCRIPTION_API_KEY: ${TRANSCRIPTION_API_KEY}
       TRANSCRIPTION_MODEL: ${TRANSCRIPTION_MODEL:-openai/whisper-1}
-      TRANSCRIPTION_MODE: ${TRANSCRIPTION_MODE:-composite}
+      # Language hint MUST be forwarded: without it Whisper auto-detects and
+      # mislabels Russian per-track audio as English, then the hallucination
+      # filter drops the low-confidence result down to a fraction of the speech.
+      TRANSCRIPTION_LANGUAGE: ${TRANSCRIPTION_LANGUAGE:-ru}
+      # Default to "tracks" (per-participant) to match the app + API box; an
+      # unset value must not silently fall back to ElevenLabs Scribe.
+      TRANSCRIPTION_MODE: ${TRANSCRIPTION_MODE:-tracks}
       ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY}
       ELEVENLABS_API_BASE: ${ELEVENLABS_API_BASE:-https://elevenlabs.botamin-proxy.ru}
       # Post-meeting summary provider — the summary worker lives on M2 too.

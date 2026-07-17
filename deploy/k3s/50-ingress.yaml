@@ -1,0 +1,54 @@
+# Traefik Ingress (Traefik ships with k3s). cert-manager issues the TLS certs
+# via the ClusterIssuer in 60-clusterissuer.yaml. Traefik upgrades WebSockets
+# natively, so wss://livekit.ailab.im just works through the second Ingress.
+#
+# DNS: point ailab.im AND livekit.ailab.im at the media/ingress node's public
+# IP (the node running Traefik — the k3s server node in this layout).
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: meet
+  namespace: conference
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: ["ailab.im"]
+      secretName: ailab-tls
+  rules:
+    - host: ailab.im
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: meet-api
+                port:
+                  number: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: livekit
+  namespace: conference
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: ["livekit.ailab.im"]
+      secretName: livekit-tls
+  rules:
+    - host: livekit.ailab.im
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: livekit-server
+                port:
+                  number: 7880

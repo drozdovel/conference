@@ -5,6 +5,23 @@ Target host: **146.185.235.152** (CapRover). Domain: **ailab.im**.
 This folder holds everything needed to stand the platform up on a fresh server
 or move it to another one.
 
+> ## 📗 Step-by-step runbooks (start here)
+>
+> Two self-contained, agent-executable runbooks — hand either to Claude / Codex
+> with root SSH to fresh servers ("here are the servers, deploy"):
+>
+> - **[DEPLOY_CAPROVER.md](DEPLOY_CAPROVER.md)** — reproduce the **current
+>   production** topology exactly: CapRover on M1 + a WireGuard-linked recording
+>   box M2. This is the authoritative description of what runs today.
+> - **[DEPLOY_K3S.md](DEPLOY_K3S.md)** — the same app on a **k3s** cluster
+>   (2–3 nodes) with plain Kubernetes manifests ([`k3s/`](k3s/)) instead of
+>   CapRover. Drops the WireGuard mesh + socat bridges in favour of the cluster
+>   network.
+>
+> The sections below are background/reference for the CapRover path; the runbook
+> supersedes them where they differ (e.g. the app is named `meet`, not
+> `conference`, and recording is split across M1+M2).
+
 ## Architecture
 
 ```

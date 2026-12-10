@@ -1,6 +1,0 @@
-# Real secrets & rendered LiveKit configs — NEVER commit.
-# secret.yaml is a real k8s Secret manifest (applied by `kubectl apply -f .`).
-# config/ holds rendered livekit.yaml / egress.yaml (LiveKit config, NOT k8s
-# objects) — kept in a subdir so the non-recursive folder apply skips them.
-secret.yaml
-config/

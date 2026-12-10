@@ -127,10 +127,10 @@ func (r *Repository) InsertCompositeFile(ctx context.Context, f File) (File, err
 	row := r.pool.QueryRow(ctx, `
 		INSERT INTO recording_files
 			(session_id, egress_id, kind, status, s3_key,
-			 size_bytes, duration_ms, started_at, ended_at)
-		VALUES ($1, '', $2, 'complete', $3, $4, $5, $6, $7)
+			 size_bytes, duration_ms, started_at, ended_at, audio_timeline)
+		VALUES ($1, '', $2, 'complete', $3, $4, $5, $6, $7, $8)
 		RETURNING `+fileColumns,
-		f.SessionID, f.Kind, f.S3Key, f.SizeBytes, f.DurationMS, f.StartedAt, f.EndedAt)
+		f.SessionID, f.Kind, f.S3Key, f.SizeBytes, f.DurationMS, f.StartedAt, f.EndedAt, f.AudioTimeline)
 	return scanFile(row)
 }
 

@@ -209,14 +209,22 @@ func buildAudioFilter(p *renderPlan) string {
 
 func (s *Service) insertCompositeAudioRow(ctx context.Context, recordingSessionID uuid.UUID, key string, size int64, plan *renderPlan) error {
 	started, ended := plan.span()
+	timeline := make([]recording.AudioInput, 0, len(plan.audios))
+	for _, i := range plan.audios {
+		in := plan.inputs[i]
+		timeline = append(timeline, recording.AudioInput{
+			FileID: in.file.ID, OffsetMS: in.offsetMS, DurationMS: in.durationMS,
+		})
+	}
 	_, err := s.recordings.InsertCompositeFile(ctx, recording.File{
-		SessionID:  recordingSessionID,
-		Kind:       recording.KindCompositeAudio,
-		S3Key:      key,
-		SizeBytes:  size,
-		DurationMS: plan.totalMS,
-		StartedAt:  started,
-		EndedAt:    ended,
+		SessionID:     recordingSessionID,
+		Kind:          recording.KindCompositeAudio,
+		S3Key:         key,
+		SizeBytes:     size,
+		DurationMS:    plan.totalMS,
+		AudioTimeline: timeline,
+		StartedAt:     started,
+		EndedAt:       ended,
 	})
 	return err
 }

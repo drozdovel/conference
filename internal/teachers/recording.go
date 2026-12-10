@@ -169,9 +169,16 @@ func enqueueTrack(ctx context.Context, db recording.DB, room string, participant
 	if !ok {
 		return nil
 	}
-	_, err := db.Exec(ctx, `INSERT INTO teachers_track_jobs (recording_id, room, track, kind, identity, name)
-		SELECT id, $1, $2, $3, $4, $5 FROM recording_sessions WHERE livekit_room = $1 AND status = 'active'
+	source := "unknown"
+	switch track.GetSource() {
+	case livekit.TrackSource_MICROPHONE:
+		source = "microphone"
+	case livekit.TrackSource_SCREEN_SHARE_AUDIO:
+		source = "screen_share"
+	}
+	_, err := db.Exec(ctx, `INSERT INTO teachers_track_jobs (recording_id, room, track, kind, identity, name, source)
+		SELECT id, $1, $2, $3, $4, $5, $6 FROM recording_sessions WHERE livekit_room = $1 AND status = 'active'
 			AND (teachers_mode = 'video' OR teachers_mode = 'audio' AND $3 = 'participant_audio')
-		ON CONFLICT DO NOTHING`, room, track.GetSid(), kind, participant.GetIdentity(), participant.GetName())
+		ON CONFLICT DO NOTHING`, room, track.GetSid(), kind, participant.GetIdentity(), participant.GetName(), source)
 	return err
 }

@@ -73,20 +73,29 @@ type Session struct {
 	Files         []File        `json:"files"`
 }
 
+// AudioInput is one of the inputs in the final mix. Its offset is relative
+// to the same origin as the published MP3.
+type AudioInput struct {
+	FileID     uuid.UUID `json:"fileId"`
+	OffsetMS   int64     `json:"offsetMs"`
+	DurationMS int64     `json:"durationMs"`
+}
+
 // File is one recorded artifact backed by a single LiveKit egress.
 type File struct {
-	ID                  uuid.UUID  `json:"id"`
-	SessionID           uuid.UUID  `json:"sessionId"`
-	EgressID            string     `json:"egressId"`
-	Kind                FileKind   `json:"kind"`
-	ParticipantIdentity string     `json:"participantIdentity,omitempty"`
-	ParticipantName     string     `json:"participantName,omitempty"`
-	TrackSID            string     `json:"trackSid,omitempty"`
-	Status              FileStatus `json:"status"`
-	S3Key               string     `json:"s3Key,omitempty"`
-	SizeBytes           int64      `json:"sizeBytes"`
-	DurationMS          int64      `json:"durationMs"`
-	StartedAt           *time.Time `json:"startedAt,omitempty"`
-	EndedAt             *time.Time `json:"endedAt,omitempty"`
-	CreatedAt           time.Time  `json:"createdAt"`
+	AudioTimeline       []AudioInput `json:"-"`
+	ID                  uuid.UUID    `json:"id"`
+	SessionID           uuid.UUID    `json:"sessionId"`
+	EgressID            string       `json:"egressId"`
+	Kind                FileKind     `json:"kind"`
+	ParticipantIdentity string       `json:"participantIdentity,omitempty"`
+	ParticipantName     string       `json:"participantName,omitempty"`
+	TrackSID            string       `json:"trackSid,omitempty"`
+	Status              FileStatus   `json:"status"`
+	S3Key               string       `json:"s3Key,omitempty"`
+	SizeBytes           int64        `json:"sizeBytes"`
+	DurationMS          int64        `json:"durationMs"`
+	StartedAt           *time.Time   `json:"startedAt,omitempty"`
+	EndedAt             *time.Time   `json:"endedAt,omitempty"`
+	CreatedAt           time.Time    `json:"createdAt"`
 }

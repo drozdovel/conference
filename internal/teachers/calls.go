@@ -17,10 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const teachersRoomPrefix = "teachers:"
-
-func isTeachersRoom(room string) bool { return strings.HasPrefix(room, teachersRoomPrefix) }
-
 func (c *Server) routes(r chi.Router) {
 	r.Use(c.authorize)
 	r.Put("/{id}", c.create)
@@ -80,7 +76,7 @@ func (c *Server) create(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Server) provision(ctx context.Context, id uuid.UUID, mode string) (string, error) {
-	slug := teachersRoomPrefix + id.String()
+	slug := c.roomPrefix + id.String()
 	var current, status string
 	err := c.db.QueryRow(ctx, `INSERT INTO rooms (id, slug, name, teachers_mode)
 	    VALUES ($1, $2, 'Teachers', $3) ON CONFLICT (id) DO UPDATE SET id = rooms.id
@@ -129,7 +125,7 @@ func (c *Server) join(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusGone, "call ended")
 		return
 	}
-	token, err := c.lk.BuildJoinToken(lk.TokenParams{Room: teachersRoomPrefix + id.String(), Identity: input.Identity, Name: input.Name, Managed: true}, time.Minute)
+	token, err := c.lk.BuildJoinToken(lk.TokenParams{Room: c.roomPrefix + id.String(), Identity: input.Identity, Name: input.Name, Managed: true}, time.Minute)
 	if err != nil {
 		c.failure(w, err)
 		return
@@ -143,7 +139,7 @@ func (c *Server) end(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid call ID")
 		return
 	}
-	slug := teachersRoomPrefix + id.String()
+	slug := c.roomPrefix + id.String()
 	if err := c.lk.DeleteRoom(r.Context(), slug); err != nil && !roomMissing(err) {
 		c.failure(w, err)
 		return

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +29,7 @@ type Config struct {
 	TeachersCallToken        string
 	TeachersCallWebhookURL   string
 	TeachersCallWebhookToken string
+	TeachersRoomNamespace    string
 
 	LiveKit       LiveKitConfig
 	Room          RoomConfig
@@ -69,10 +71,12 @@ type RecordingConfig struct {
 
 // LiveKitConfig holds SFU connection details.
 type LiveKitConfig struct {
-	APIURL    string // backend -> LiveKit (HTTP)
-	WSURL     string // browser -> LiveKit (WebSocket)
-	APIKey    string
-	APISecret string
+	APIURL        string // backend -> LiveKit (HTTP)
+	WSURL         string // browser -> LiveKit (WebSocket)
+	APIKey        string
+	APISecret     string
+	WebhookKey    string
+	WebhookSecret string
 }
 
 // RoomConfig holds defaults applied to every LiveKit room created by the backend.
@@ -161,12 +165,15 @@ func Load() (Config, error) {
 		TeachersCallToken:        env("APP_CALLS_TOKEN", ""),
 		TeachersCallWebhookURL:   env("APP_CALLS_WEBHOOK_URL", ""),
 		TeachersCallWebhookToken: env("APP_CALLS_WEBHOOK_TOKEN", ""),
+		TeachersRoomNamespace:    env("APP_CALLS_ROOM_NAMESPACE", ""),
 
 		LiveKit: LiveKitConfig{
-			APIURL:    env("LIVEKIT_API_URL", "http://localhost:7880"),
-			WSURL:     env("LIVEKIT_WS_URL", "ws://localhost:7880"),
-			APIKey:    env("LIVEKIT_API_KEY", ""),
-			APISecret: env("LIVEKIT_API_SECRET", ""),
+			APIURL:        env("LIVEKIT_API_URL", "http://localhost:7880"),
+			WSURL:         env("LIVEKIT_WS_URL", "ws://localhost:7880"),
+			APIKey:        env("LIVEKIT_API_KEY", ""),
+			APISecret:     env("LIVEKIT_API_SECRET", ""),
+			WebhookKey:    envAny("", "LIVEKIT_WEBHOOK_API_KEY", "LIVEKIT_API_KEY"),
+			WebhookSecret: envAny("", "LIVEKIT_WEBHOOK_API_SECRET", "LIVEKIT_API_SECRET"),
 		},
 		Room: RoomConfig{
 			EmptyTimeout:     uint32(envInt("ROOM_EMPTY_TIMEOUT", 300)),
@@ -246,6 +253,12 @@ func (c Config) validate() error {
 	if c.JWTSecret != "" && len(c.JWTSecret) < 16 {
 		return fmt.Errorf("JWT_SECRET must be at least 16 characters")
 	}
+	if c.TeachersRoomNamespace != "" && !roomNamespacePattern.MatchString(c.TeachersRoomNamespace) {
+		return fmt.Errorf("invalid APP_CALLS_ROOM_NAMESPACE")
+	}
+	if (os.Getenv("LIVEKIT_WEBHOOK_API_KEY") == "") != (os.Getenv("LIVEKIT_WEBHOOK_API_SECRET") == "") {
+		return fmt.Errorf("set LIVEKIT_WEBHOOK_API_KEY and LIVEKIT_WEBHOOK_API_SECRET together")
+	}
 	if c.TeachersCallToken != "" || c.TeachersCallWebhookURL != "" || c.TeachersCallWebhookToken != "" {
 		if len(c.TeachersCallToken) < 32 || len(c.TeachersCallWebhookToken) < 32 || c.TeachersCallToken == c.TeachersCallWebhookToken {
 			return fmt.Errorf("Teachers Calls requires distinct control and callback secrets of at least 32 characters")
@@ -314,6 +327,8 @@ func splitCSV(raw string) []string {
 	return out
 }
 
+var roomNamespacePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
+
 func callsURL(raw, secure, local, path string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.TrimSuffix(u.Path, "/") != path {
@@ -322,7 +337,11 @@ func callsURL(raw, secure, local, path string) bool {
 	switch u.Hostname() {
 	case "localhost", "127.0.0.1", "::1":
 		return u.Scheme == secure || u.Scheme == local
+	case "teachers-http.teachers.svc.cluster.local", "teachers-http.teachers-beta.svc.cluster.local":
+		if path == "/api/v1/internal/calls/events" && u.Scheme == "http" {
+			return u.Port() == "" || u.Port() == "80"
+		}
 	default:
-		return u.Scheme == secure
 	}
+	return u.Scheme == secure
 }

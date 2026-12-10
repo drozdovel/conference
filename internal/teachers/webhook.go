@@ -35,16 +35,20 @@ func (s *Server) liveKitWebhook(keys auth.KeyProvider) http.HandlerFunc {
 
 func (s *Server) handleMediaEvent(ctx context.Context, event *livekit.WebhookEvent) error {
 	room := event.GetRoom().GetName()
+	if egress := event.GetEgressInfo(); egress != nil {
+		room = egress.GetRoomName()
+	}
+	if _, ownRoom := s.callID(room); !ownRoom {
+		return nil
+	}
 	p := event.GetParticipant()
 	switch event.GetEvent() {
 	case "egress_started", "egress_updated", "egress_ended":
 		s.recording.HandleEgressInfo(ctx, event.GetEgressInfo())
 	case "track_published":
-		if isTeachersRoom(room) {
-			return s.capturePublishedTrack(ctx, room, p, event.GetTrack())
-		}
+		return s.capturePublishedTrack(ctx, room, p, event.GetTrack())
 	case "participant_joined":
-		if !isTeachersRoom(room) || !isHuman(p) {
+		if !isHuman(p) {
 			return nil
 		}
 		// Use the session created when Teachers provisioned the room.
@@ -53,13 +57,11 @@ func (s *Server) handleMediaEvent(ctx context.Context, event *livekit.WebhookEve
 		    ON CONFLICT (room_session_id, identity) DO UPDATE SET display_name = EXCLUDED.display_name`, room, p.GetIdentity(), p.GetName())
 		return err
 	case "participant_left":
-		if isTeachersRoom(room) && isHuman(p) {
+		if isHuman(p) {
 			return s.finishIfEmpty(ctx, room)
 		}
 	case "room_finished":
-		if isTeachersRoom(room) {
-			return s.finish(ctx, room)
-		}
+		return s.finish(ctx, room)
 	}
 	return nil
 }
@@ -117,7 +119,7 @@ func (s *Server) sweep(ctx context.Context) {
 		return
 	}
 	for _, meeting := range meetings {
-		if !isTeachersRoom(meeting.LiveKitRoom) {
+		if _, ownRoom := s.callID(meeting.LiveKitRoom); !ownRoom {
 			continue
 		}
 		if err := s.finishIfEmpty(ctx, meeting.LiveKitRoom); err != nil {

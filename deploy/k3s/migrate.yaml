@@ -1,0 +1,23 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: conference-migrate-
+spec:
+  activeDeadlineSeconds: 180
+  backoffLimit: 1
+  ttlSecondsAfterFinished: 86400
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: ${CONFERENCE_IMAGE}
+          imagePullPolicy: IfNotPresent
+          args: [-migrate]
+          envFrom:
+            - configMapRef: { name: conference-config }
+            - secretRef: { name: conference-runtime }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }

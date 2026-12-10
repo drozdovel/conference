@@ -1,0 +1,28 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: conference
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: 'true'
+    traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [${CALLS_DOMAIN}]
+  rules:
+    - host: ${CALLS_DOMAIN}
+      http:
+        paths:
+          - path: /rtc
+            pathType: Prefix
+            backend:
+              service:
+                name: conference-api
+                port: { number: 80 }
+          - path: /healthz
+            pathType: Exact
+            backend:
+              service:
+                name: conference-api
+                port: { number: 80 }

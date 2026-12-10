@@ -57,7 +57,7 @@ func (c *Server) changeRecording(ctx context.Context, callID uuid.UUID, mode str
 		return recordingState{}, err
 	}
 	defer tx.Rollback(context.Background())
-	room := teachersRoomPrefix + callID.String()
+	room := c.roomPrefix + callID.String()
 
 	var previous recordingState
 	if err := tx.QueryRow(ctx, `SELECT teachers_mode, teachers_recording_version FROM rooms

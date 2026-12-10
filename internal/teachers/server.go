@@ -5,8 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-
-	"github.com/go-chi/cors"
+	"strings"
 	"time"
 
 	"github.com/botassist/conference/internal/config"
@@ -16,19 +15,22 @@ import (
 	"github.com/botassist/conference/internal/storage"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
+	"github.com/go-chi/cors"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/livekit/protocol/auth"
 )
 
 type Server struct {
-	cfg       config.Config
-	db        *pgxpool.Pool
-	http      *http.Client
-	log       *slog.Logger
-	lk        *lk.Client
-	s3        *storage.S3
-	sessions  *session.Service
-	recording *recording.Service
+	cfg        config.Config
+	db         *pgxpool.Pool
+	http       *http.Client
+	log        *slog.Logger
+	lk         *lk.Client
+	s3         *storage.S3
+	sessions   *session.Service
+	recording  *recording.Service
+	roomPrefix string
 }
 
 func New(cfg config.Config, db *pgxpool.Pool, store *storage.S3, log *slog.Logger) *Server {
@@ -37,12 +39,22 @@ func New(cfg config.Config, db *pgxpool.Pool, store *storage.S3, log *slog.Logge
 	if cfg.S3.EgressEndpoint != "" {
 		egressS3.Endpoint = cfg.S3.EgressEndpoint
 	}
-	return &Server{cfg: cfg, db: db, log: log, lk: client, s3: store,
+	prefix := "teachers:"
+	if cfg.TeachersRoomNamespace != "" {
+		prefix += cfg.TeachersRoomNamespace + ":"
+	}
+	return &Server{cfg: cfg, db: db, log: log, lk: client, s3: store, roomPrefix: prefix,
 		sessions:  session.NewService(session.NewRepository(db)),
 		recording: recording.NewService(recording.NewRepository(db), client, egressS3, store, log),
 		http: &http.Client{Timeout: 5 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
+}
+
+func (s *Server) callID(room string) (string, bool) {
+	id, matches := strings.CutPrefix(room, s.roomPrefix)
+	_, err := uuid.Parse(id)
+	return id, matches && len(id) == 36 && err == nil
 }
 
 func (s *Server) Handler() http.Handler {
@@ -65,7 +77,7 @@ func (s *Server) Handler() http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	r.Route("/api/v1/calls", s.routes)
-	key := auth.NewSimpleKeyProvider(s.cfg.LiveKit.APIKey, s.cfg.LiveKit.APISecret)
+	key := auth.NewSimpleKeyProvider(s.cfg.LiveKit.WebhookKey, s.cfg.LiveKit.WebhookSecret)
 	r.Post("/api/v1/media/webhook", s.liveKitWebhook(key))
 	return r
 }

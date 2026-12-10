@@ -36,12 +36,16 @@ func (s *Server) signaling(target *url.URL) http.HandlerFunc {
 			return
 		}
 		_, grants, err := verifier.Verify(s.cfg.LiveKit.APISecret)
-		if err != nil || grants.Video == nil || !grants.Video.RoomJoin || !isTeachersRoom(grants.Video.Room) {
+		if err != nil || grants.Video == nil || !grants.Video.RoomJoin {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		room := strings.TrimPrefix(grants.Video.Room, teachersRoomPrefix)
-		allowed, err := s.allowedParticipants(r.Context(), room, []string{verifier.Identity()})
+		callID, ownRoom := s.callID(grants.Video.Room)
+		if !ownRoom {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		allowed, err := s.allowedParticipants(r.Context(), callID, []string{verifier.Identity()})
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -122,17 +126,18 @@ func (s *Server) recheckRooms(ctx context.Context) error {
 		return err
 	}
 	for _, room := range rooms {
-		if !isTeachersRoom(room.Name) || room.NumParticipants == 0 {
+		callID, ownRoom := s.callID(room.Name)
+		if !ownRoom || room.NumParticipants == 0 {
 			continue
 		}
-		if err := s.recheckRoom(ctx, room.Name); err != nil {
+		if err := s.recheckRoom(ctx, room.Name, callID); err != nil {
 			s.log.Warn("recheck room access", "room", room.Name, "err", err)
 		}
 	}
 	return nil
 }
 
-func (s *Server) recheckRoom(ctx context.Context, room string) error {
+func (s *Server) recheckRoom(ctx context.Context, room, callID string) error {
 	participants, err := s.lk.ListParticipants(ctx, room)
 	if err != nil {
 		return err
@@ -148,7 +153,7 @@ func (s *Server) recheckRoom(ctx context.Context, room string) error {
 	}
 	allowed := map[string]bool{}
 	if len(humans) != 0 {
-		allowed, err = s.allowedParticipants(ctx, strings.TrimPrefix(room, teachersRoomPrefix), humans)
+		allowed, err = s.allowedParticipants(ctx, callID, humans)
 		if err != nil {
 			s.log.Warn("call access unavailable", "room", room, "err", err)
 		}

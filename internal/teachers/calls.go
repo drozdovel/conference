@@ -24,6 +24,7 @@ func (c *Server) routes(r chi.Router) {
 	r.Post("/{id}/join", c.join)
 	r.Put("/{id}/recording", c.setRecording)
 	r.Get("/{id}/files/{fileId}", c.download)
+	r.Get("/{id}/files/{fileId}/audio-sources", c.audioSources)
 	r.Head("/{id}/files/{fileId}", c.download)
 }
 

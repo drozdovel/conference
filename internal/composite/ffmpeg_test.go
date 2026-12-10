@@ -103,3 +103,26 @@ func assertOrder(t *testing.T, s, first, second string) {
 		t.Fatalf("expected %q to appear before %q\nfilter: %s", first, second, s)
 	}
 }
+
+func TestAlignAudioAndVideoOnTheSameTimeline(t *testing.T) {
+	videoStart := time.Unix(1000, 0)
+	for _, tt := range []struct {
+		name       string
+		shift      time.Duration
+		videoDelay int64
+		audioDelay int64
+		duration   int64
+	}{
+		{name: "audio starts after video", shift: 2 * time.Second, audioDelay: 2000, duration: 9000},
+		{name: "audio starts before video", shift: -2 * time.Second, videoDelay: 2000, duration: 7000},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			plan := &renderPlan{origin: videoStart, inputs: []renderInput{{durationMS: 5000}}, cams: []int{0}, totalMS: 5000}
+			start := videoStart.Add(tt.shift)
+			plan.alignAudio(&start, 7000)
+			if plan.audioDelayMS != tt.audioDelay || plan.inputs[0].offsetMS != tt.videoDelay || plan.totalMS != tt.duration {
+				t.Fatalf("unexpected timeline: %#v", plan)
+			}
+		})
+	}
+}

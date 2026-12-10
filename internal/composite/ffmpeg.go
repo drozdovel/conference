@@ -51,14 +51,34 @@ type renderInput struct {
 // renderPlan groups the ffmpeg inputs by role and carries the canvas size +
 // timeline metadata the filtergraph needs.
 type renderPlan struct {
-	inputs  []renderInput // all inputs, in ffmpeg index order
-	cams    []int         // indices into inputs
-	screens []int
-	audios  []int
-	canvasW int
-	canvasH int
-	origin  time.Time
-	totalMS int64
+	inputs       []renderInput // all inputs, in ffmpeg index order
+	cams         []int         // indices into inputs
+	screens      []int
+	audios       []int
+	canvasW      int
+	canvasH      int
+	origin       time.Time
+	totalMS      int64
+	audioDelayMS int64
+}
+
+// alignAudio places the pre-mixed audio and all video inputs on a common origin.
+func (p *renderPlan) alignAudio(start *time.Time, durationMS int64) {
+	if start != nil {
+		if p.origin.IsZero() || !p.hasVideo() {
+			p.origin = *start
+		} else if offset := start.Sub(p.origin).Milliseconds(); offset < 0 {
+			for i := range p.inputs {
+				p.inputs[i].offsetMS -= offset
+			}
+			p.totalMS -= offset
+			p.origin = *start
+		} else {
+			p.audioDelayMS = offset
+		}
+	}
+	p.totalMS = max(p.totalMS, p.audioDelayMS+durationMS)
+	p.extendOpenEnded()
 }
 
 func (p *renderPlan) hasVideo() bool { return len(p.cams) > 0 || len(p.screens) > 0 }
@@ -236,6 +256,9 @@ func (s *Service) buildVideoFFmpegArgs(plan *renderPlan, audioPath, out string) 
 	args = append(args, "-map", "[vout]")
 	if audioInputIdx >= 0 {
 		args = append(args, "-map", fmt.Sprintf("%d:a", audioInputIdx))
+		if plan.audioDelayMS > 0 {
+			args = append(args, "-af", fmt.Sprintf("adelay=%d:all=1", plan.audioDelayMS))
+		}
 	}
 	args = append(args,
 		"-c:v", "libx264",

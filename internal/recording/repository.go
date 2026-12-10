@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // IsUniqueViolation reports whether err is a PostgreSQL unique-constraint error
@@ -26,12 +25,18 @@ const (
 )
 
 // Repository is the PostgreSQL-backed store for recordings.
+type DB interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
 type Repository struct {
-	pool *pgxpool.Pool
+	pool DB
 }
 
 // NewRepository builds a recording Repository.
-func NewRepository(pool *pgxpool.Pool) *Repository {
+func NewRepository(pool DB) *Repository {
 	return &Repository{pool: pool}
 }
 
@@ -158,9 +163,17 @@ func (r *Repository) FileByID(ctx context.Context, id uuid.UUID) (File, error) {
 
 // FilesBySession lists every file produced by a session.
 func (r *Repository) FilesBySession(ctx context.Context, sessionID uuid.UUID) ([]File, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT `+fileColumns+` FROM recording_files
-		WHERE session_id = $1 ORDER BY kind, participant_name, created_at`, sessionID)
+	return r.files(ctx, "session_id = $1", sessionID)
+}
+
+// FilesByRoomSession returns files spanning all recording intervals of one call.
+func (r *Repository) FilesByRoomSession(ctx context.Context, roomSessionID uuid.UUID) ([]File, error) {
+	return r.files(ctx, "session_id IN (SELECT id FROM recording_sessions WHERE room_session_id = $1)", roomSessionID)
+}
+
+func (r *Repository) files(ctx context.Context, filter string, id uuid.UUID) ([]File, error) {
+	rows, err := r.pool.Query(ctx, `SELECT `+fileColumns+` FROM recording_files
+		WHERE `+filter+` ORDER BY kind, participant_name, created_at`, id)
 	if err != nil {
 		return nil, fmt.Errorf("query files: %w", err)
 	}

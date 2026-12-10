@@ -1,6 +1,4 @@
-# Local infrastructure for the conference MVP.
-# The Go backend and the React frontend run on the host (`make run`, `make web-dev`);
-# this file only provisions the stateful / media services.
+# Local media infrastructure. The Teachers Calls Go service runs on the host.
 services:
   postgres:
     image: postgres:17-alpine
@@ -10,7 +8,7 @@ services:
       POSTGRES_PASSWORD: conference
       POSTGRES_DB: conference
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -34,9 +32,9 @@ services:
     depends_on:
       - redis
     ports:
-      - "7880:7880"                       # HTTP API + WebSocket signaling
-      - "7881:7881"                       # ICE/TCP fallback
-      - "7882:7882/udp"                   # ICE/UDP media (muxed single port)
+      - "127.0.0.1:7880:7880"                       # HTTP API + WebSocket signaling
+      - "127.0.0.1:7881:7881"                       # ICE/TCP fallback
+      - "127.0.0.1:7882:7882/udp"                   # ICE/UDP media (muxed single port)
     volumes:
       - ./deployments/livekit.yaml:/etc/livekit.yaml:ro
 

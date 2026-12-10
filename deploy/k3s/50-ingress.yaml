@@ -45,10 +45,10 @@ spec:
     - host: livekit.ailab.im
       http:
         paths:
-          - path: /
+          - path: /rtc
             pathType: Prefix
             backend:
               service:
-                name: livekit-server
+                name: meet-api
                 port:
-                  number: 7880
+                  number: 8080

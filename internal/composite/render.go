@@ -29,10 +29,6 @@ func (s *Service) runVideo(ctx context.Context, job Job) error {
 	s.log.Info("composite captures ready",
 		"roomSession", job.RoomSessionID,
 		"files", len(files), "raw", len(rawFiles))
-	if len(files) == 0 {
-		s.log.Info("composite skipped — no captures", "roomSession", job.RoomSessionID)
-		return s.repo.SetStatus(ctx, job.ID, StatusComplete, "")
-	}
 
 	recSession, err := s.recordingSessionFor(ctx, job.RoomSessionID)
 	if err != nil {
@@ -91,45 +87,29 @@ func (s *Service) runVideo(ctx context.Context, job Job) error {
 		return fmt.Errorf("ffprobe filter: %w", err)
 	}
 
-	// Audio source for the mp4 is the rendered composite.mp3 — the audio
-	// job has already produced it (it runs ahead in the same queue), so
-	// we just download and feed it in as the final input. This avoids
-	// reimplementing adelay+amix inside the video filter graph, which
-	// repeatedly produced "user 2 inaudible" mixes under various Opus +
-	// AAC channel-layout edge cases.
-	audioKey, err := s.compositeAudioKey(ctx, recSession.ID)
+	// Use the mixed audio and its original start time on the same timeline as the video.
+	audio, err := s.compositeAudio(ctx, recSession.ID)
 	if err != nil {
 		return fmt.Errorf("lookup composite audio: %w", err)
 	}
 	audioPath := ""
-	if audioKey != "" {
-		audioPath, err = s.downloadCompositeAudio(ctx, audioKey, tmp)
+	if audio != nil {
+		audioPath, err = s.downloadCompositeAudio(ctx, audio.S3Key, tmp)
 		if err != nil {
-			s.log.Warn("composite: audio mp3 unreadable — rendering video without audio",
-				"err", err, "key", audioKey)
-			audioPath = ""
+			return err
 		}
+		duration, err := ffprobeDurationMS(ctx, "", audioPath)
+		if err != nil {
+			return fmt.Errorf("probe composite audio: %w", err)
+		}
+		plan.alignAudio(audio.StartedAt, duration)
 	} else {
-		s.log.Info("composite: no audio mp3 available — rendering video without audio",
-			"roomSession", job.RoomSessionID)
-	}
-
-	// The audio composite captured every participant_audio egress, including
-	// participants whose video egress dropped frames or ran short. The mp3
-	// is therefore the most reliable source of "how long the meeting was";
-	// stretch the video plan to match so a 50-second meeting doesn't get
-	// cut to 26 seconds because the cameras finalised early. Inputs that
-	// were openEnded (e.g. a screen-share whose egress didn't report a
-	// final duration) get their assumed extent extended along with it, so
-	// the overlay's enable=between(t,start,end) window stays wide enough
-	// to actually trigger.
-	if audioPath != "" {
-		if audioDurMS, err := ffprobeDurationMS(ctx, "", audioPath); err == nil && audioDurMS > plan.totalMS {
-			s.log.Info("composite: extending plan to match audio composite",
-				"roomSession", job.RoomSessionID,
-				"plan_ms", plan.totalMS, "audio_ms", audioDurMS)
-			plan.totalMS = audioDurMS
-			plan.extendOpenEnded()
+		audioJob, err := s.repo.ByRoomSessionKind(ctx, job.RoomSessionID, KindAudio)
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			return err
+		}
+		if audioJob.Status == StatusFailed {
+			return errors.New("cannot render video: audio render failed")
 		}
 	}
 
@@ -297,42 +277,25 @@ func (s *Service) gatherCaptureFiles(ctx context.Context, roomSessionID uuid.UUI
 // useful bytes in the object; the ffprobe sanitiser will drop them later
 // if they truly cannot be decoded.
 func (s *Service) gatherCaptureFilesFiltered(ctx context.Context, roomSessionID uuid.UUID, accept func(recording.FileKind) bool) ([]recording.File, bool, error) {
-	sessions, err := s.recordings.SessionsByRoomSession(ctx, roomSessionID)
+	files, err := s.recordings.FilesByRoomSession(ctx, roomSessionID)
 	if err != nil {
-		return nil, false, fmt.Errorf("list recording sessions: %w", err)
+		return nil, false, fmt.Errorf("list captures: %w", err)
 	}
 	var out []recording.File
 	pending := false
-	for _, rs := range sessions {
-		fs, err := s.recordings.FilesBySession(ctx, rs.ID)
-		if err != nil {
-			return nil, false, fmt.Errorf("list files: %w", err)
+	for _, f := range files {
+		if !accept(f.Kind) {
+			continue
 		}
-		for _, f := range fs {
-			if !accept(f.Kind) {
-				continue
-			}
-			switch f.Status {
-			case recording.FileComplete:
-				if f.S3Key != "" {
-					out = append(out, f)
-				} else {
-					// Webhook reports complete but the object key
-					// hasn't been written back yet — egress and DB
-					// row are racing. Treat as pending so the wait
-					// loop gives the row a chance to settle.
-					pending = true
-				}
-			case recording.FileStarting, recording.FileActive:
+		switch f.Status {
+		case recording.FileComplete:
+			if f.S3Key != "" {
+				out = append(out, f)
+			} else {
 				pending = true
-			case recording.FileFailed, recording.FileAborted:
-				if f.S3Key != "" {
-					s.log.Info("composite: including non-clean capture",
-						"file", f.ID, "kind", f.Kind, "status", f.Status,
-						"key", f.S3Key)
-					out = append(out, f)
-				}
 			}
+		case recording.FileStarting, recording.FileActive:
+			pending = true
 		}
 	}
 	// Stable ordering — ffmpeg input indices follow this slice.
@@ -399,23 +362,18 @@ func (s *Service) hasCompositeFileKind(ctx context.Context, recordingSessionID u
 	return false, nil
 }
 
-// compositeAudioKey returns the S3 key of the rendered composite.mp3 for the
-// given recording session, or "" if the audio composite has not (yet) landed.
-// The video render uses this as its audio source — the audio job runs ahead
-// of the video job in the same FIFO queue (audio is ordered first by
-// ClaimNext), so by the time the video job claims, the composite.mp3 is
-// either already in S3 or the audio render failed and there is none.
-func (s *Service) compositeAudioKey(ctx context.Context, recordingSessionID uuid.UUID) (string, error) {
+// compositeAudio returns the rendered MP3 and its timing on the capture timeline.
+func (s *Service) compositeAudio(ctx context.Context, recordingSessionID uuid.UUID) (*recording.File, error) {
 	files, err := s.recordings.FilesBySession(ctx, recordingSessionID)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	for _, f := range files {
-		if f.Kind == recording.KindCompositeAudio && f.Status == recording.FileComplete && f.S3Key != "" {
-			return f.S3Key, nil
+	for _, file := range files {
+		if file.Kind == recording.KindCompositeAudio && file.Status == recording.FileComplete && file.S3Key != "" {
+			return &file, nil
 		}
 	}
-	return "", nil
+	return nil, nil
 }
 
 // downloadCompositeAudio pulls the rendered composite.mp3 to a local file in
@@ -440,11 +398,7 @@ func (s *Service) downloadCompositeAudio(ctx context.Context, key, dir string) (
 // double the IO cost and add stalls. progressFn maps (done, total) to a
 // percentage on the host UI's progress bar.
 //
-// Per-input download failures (S3 object missing, network blip on one row)
-// are logged and the input is written as an empty file rather than aborting
-// the whole render. The ffprobe sanitiser drops empty/unreadable files in
-// the next step, so a single bad capture never strands the rest of the
-// meeting — the surviving tracks still produce a composite.
+// A storage error fails the job so it cannot publish an incomplete result.
 func (s *Service) downloadInputs(ctx context.Context, plan *renderPlan, dir string, jobID uuid.UUID, progressFn func(done, total int) int) error {
 	total := len(plan.inputs)
 	for i := range plan.inputs {
@@ -453,10 +407,9 @@ func (s *Service) downloadInputs(ctx context.Context, plan *renderPlan, dir stri
 		local := filepath.Join(dir, fmt.Sprintf("in%d%s", i, filepath.Ext(key)))
 		data, err := s.s3.Download(ctx, key)
 		if err != nil {
-			s.log.Warn("composite: download failed — input will be ffprobe-dropped",
-				"err", err, "key", key, "file", in.file.ID, "kind", in.file.Kind)
-			data = nil
+			return fmt.Errorf("download capture %s: %w", in.file.ID, err)
 		}
+
 		if err := os.WriteFile(local, data, 0o600); err != nil {
 			return fmt.Errorf("write %s: %w", local, err)
 		}

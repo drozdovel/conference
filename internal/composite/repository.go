@@ -79,9 +79,12 @@ func (r *Repository) ClaimNext(ctx context.Context, staleBefore time.Time) (Job,
 			error = '',
 			updated_at = now()
 		WHERE id = (
-			SELECT id FROM composite_jobs
-			WHERE status = 'pending'
-			   OR (status = 'processing' AND updated_at < $1)
+			SELECT job.id FROM composite_jobs job
+			WHERE (job.status = 'pending' OR (job.status = 'processing' AND job.updated_at < $1))
+			  AND (job.kind = 'audio' OR NOT EXISTS (
+			    SELECT 1 FROM composite_jobs audio WHERE audio.room_session_id = job.room_session_id
+			      AND audio.kind = 'audio' AND audio.status IN ('pending', 'processing')
+			  ))
 			ORDER BY
 				CASE kind WHEN 'audio' THEN 0 ELSE 1 END,
 				updated_at

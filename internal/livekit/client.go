@@ -50,6 +50,20 @@ func (c *Client) EnsureRoom(ctx context.Context, name string, maxParticipants ui
 	return nil
 }
 
+func (c *Client) DeleteRoom(ctx context.Context, name string) error {
+	_, err := c.room.DeleteRoom(ctx, &livekit.DeleteRoomRequest{Room: name})
+	return err
+}
+
+// ListRooms reports the rooms currently hosted by LiveKit.
+func (c *Client) ListRooms(ctx context.Context) ([]*livekit.Room, error) {
+	resp, err := c.room.ListRooms(ctx, &livekit.ListRoomsRequest{})
+	if err != nil {
+		return nil, fmt.Errorf("list livekit rooms: %w", err)
+	}
+	return resp.GetRooms(), nil
+}
+
 // ListParticipants returns the live participants currently in a room.
 func (c *Client) ListParticipants(ctx context.Context, room string) ([]*livekit.ParticipantInfo, error) {
 	resp, err := c.room.ListParticipants(ctx, &livekit.ListParticipantsRequest{Room: room})

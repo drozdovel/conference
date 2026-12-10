@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -23,7 +24,10 @@ type Config struct {
 	DatabaseURL      string
 	DatabaseMaxConns int32
 
-	JWTSecret string
+	JWTSecret                string
+	TeachersCallToken        string
+	TeachersCallWebhookURL   string
+	TeachersCallWebhookToken string
 
 	LiveKit       LiveKitConfig
 	Room          RoomConfig
@@ -81,6 +85,7 @@ type RoomConfig struct {
 // S3Config holds the recording storage target.
 type S3Config struct {
 	Endpoint       string
+	EgressEndpoint string
 	Region         string
 	Bucket         string
 	Prefix         string // key prefix for every recording object, e.g. "record/"
@@ -152,7 +157,10 @@ func Load() (Config, error) {
 		DatabaseURL:      env("DATABASE_URL", ""),
 		DatabaseMaxConns: int32(envInt("DATABASE_MAX_CONNS", 10)),
 
-		JWTSecret: env("JWT_SECRET", ""),
+		JWTSecret:                env("JWT_SECRET", ""),
+		TeachersCallToken:        env("APP_CALLS_TOKEN", ""),
+		TeachersCallWebhookURL:   env("APP_CALLS_WEBHOOK_URL", ""),
+		TeachersCallWebhookToken: env("APP_CALLS_WEBHOOK_TOKEN", ""),
 
 		LiveKit: LiveKitConfig{
 			APIURL:    env("LIVEKIT_API_URL", "http://localhost:7880"),
@@ -169,6 +177,7 @@ func Load() (Config, error) {
 		// credentials works across both; legacy S3_* names stay as fallbacks.
 		S3: S3Config{
 			Endpoint:       envAny("", "S3_ENDPOINT_URL", "S3_ENDPOINT"),
+			EgressEndpoint: env("S3_EGRESS_ENDPOINT_URL", ""),
 			Region:         envAny("us-east-1", "AWS_DEFAULT_REGION", "S3_REGION"),
 			Bucket:         env("S3_BUCKET", ""),
 			Prefix:         env("S3_PREFIX", "record/"),
@@ -223,7 +232,6 @@ func (c Config) validate() error {
 	var missing []string
 	required := map[string]string{
 		"DATABASE_URL":       c.DatabaseURL,
-		"JWT_SECRET":         c.JWTSecret,
 		"LIVEKIT_API_KEY":    c.LiveKit.APIKey,
 		"LIVEKIT_API_SECRET": c.LiveKit.APISecret,
 	}
@@ -235,8 +243,20 @@ func (c Config) validate() error {
 	if len(missing) > 0 {
 		return fmt.Errorf("missing required env vars: %s", strings.Join(missing, ", "))
 	}
-	if len(c.JWTSecret) < 16 {
+	if c.JWTSecret != "" && len(c.JWTSecret) < 16 {
 		return fmt.Errorf("JWT_SECRET must be at least 16 characters")
+	}
+	if c.TeachersCallToken != "" || c.TeachersCallWebhookURL != "" || c.TeachersCallWebhookToken != "" {
+		if len(c.TeachersCallToken) < 32 || len(c.TeachersCallWebhookToken) < 32 || c.TeachersCallToken == c.TeachersCallWebhookToken {
+			return fmt.Errorf("Teachers Calls requires distinct control and callback secrets of at least 32 characters")
+		}
+		mediaAPI, apiErr := url.Parse(c.LiveKit.APIURL)
+		signaling, signalErr := url.Parse(c.LiveKit.WSURL)
+		if apiErr != nil || signalErr != nil || mediaAPI.Host == "" ||
+			(mediaAPI.Scheme != "https" && mediaAPI.Scheme != "http") || strings.EqualFold(mediaAPI.Host, signaling.Host) ||
+			!callsURL(c.TeachersCallWebhookURL, "https", "http", "/api/v1/internal/calls/events") || !callsURL(c.LiveKit.WSURL, "wss", "ws", "") {
+			return fmt.Errorf("configure protected APP_CALLS_WEBHOOK_URL and LIVEKIT_WS_URL on the Teachers Calls gateway")
+		}
 	}
 	if c.DatabaseMaxConns <= 0 {
 		return fmt.Errorf("DATABASE_MAX_CONNS must be positive")
@@ -292,4 +312,17 @@ func splitCSV(raw string) []string {
 		}
 	}
 	return out
+}
+
+func callsURL(raw, secure, local, path string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.TrimSuffix(u.Path, "/") != path {
+		return false
+	}
+	switch u.Hostname() {
+	case "localhost", "127.0.0.1", "::1":
+		return u.Scheme == secure || u.Scheme == local
+	default:
+		return u.Scheme == secure
+	}
 }

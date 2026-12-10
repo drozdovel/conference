@@ -92,6 +92,12 @@ func (s *Service) LaunchComposite(ctx context.Context, session Session) error {
 // A no-op when no recording session is active for the room or when the track is
 // already being captured (idempotent under webhook redelivery, backed by the
 // partial unique index on (session_id, track_sid)).
+func (s *Service) WithRepository(repo *Repository) *Service {
+	copy := *s
+	copy.repo = repo
+	return &copy
+}
+
 func (s *Service) CaptureTrack(ctx context.Context, livekitRoom string, kind FileKind, trackSID, participantIdentity, participantName string) error {
 	session, err := s.repo.ActiveSessionByRoom(ctx, livekitRoom)
 	if errors.Is(err, ErrNotFound) {
@@ -131,6 +137,11 @@ func (s *Service) CaptureTrack(ctx context.Context, livekitRoom string, kind Fil
 				s.log.Warn("stop duplicate track egress", "err", stopErr, "egress", egressID)
 			}
 			return nil
+		}
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if stopErr := s.lk.StopEgress(cleanup, egressID); stopErr != nil {
+			s.log.Error("stop unregistered track egress", "err", stopErr, "egress", egressID)
 		}
 		return fmt.Errorf("insert track file: %w", err)
 	}

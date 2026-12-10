@@ -12,6 +12,11 @@
 
 ---
 
+Teachers Calls routes public `/rtc` through `meet-api`; keep the SFU's HTTP
+port 7880 internal. Set both distinct `APP_CALLS_TOKEN` and
+`APP_CALLS_WEBHOOK_TOKEN` in the Secret with matching values on Teachers API,
+and set the callback URL and public browser origin in the ConfigMap.
+
 ## 0. What you are building & how it maps from CapRover
 
 Same components, same recording pipeline (per-track capture during the call →
@@ -237,6 +242,7 @@ webhook:
   urls:
     - http://meet-api:8080/api/v1/media/webhook   # internal Service, not the public domain
 room:
+  auto_create: false
   empty_timeout: 300
   departure_timeout: 20
   max_participants: 50

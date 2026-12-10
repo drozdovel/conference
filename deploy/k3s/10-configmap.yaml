@@ -8,7 +8,8 @@ metadata:
   namespace: conference
 data:
   HTTP_ADDR: ":8080"
-  CORS_ORIGINS: "https://ailab.im"
+  CORS_ORIGINS: "https://listolet.ru"
+  APP_CALLS_WEBHOOK_URL: "https://listolet.ru/api/v1/internal/calls/events"
   DATABASE_MAX_CONNS: "10"
 
   # In-cluster ClusterIP services (see 30-livekit-server.yaml). The public WSS

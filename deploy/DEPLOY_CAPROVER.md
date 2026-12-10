@@ -331,7 +331,10 @@ nc -vz 10.13.13.1 5432 && nc -vz 10.13.13.1 6379 && nc -vz 10.13.13.1 7880
 
 ```ini
 HTTP_ADDR=:8080
-CORS_ORIGINS=https://ailab.im
+CORS_ORIGINS=https://listolet.ru
+APP_CALLS_WEBHOOK_URL=https://listolet.ru/api/v1/internal/calls/events
+APP_CALLS_TOKEN=<CONTROL_SECRET>
+APP_CALLS_WEBHOOK_TOKEN=<CALLBACK_SECRET>
 DATABASE_URL=postgres://postgres:<PG_PASSWORD>@srv-captain--pg:5432/postgres?sslmode=disable
 DATABASE_MAX_CONNS=10
 JWT_SECRET=<JWT_SECRET>
@@ -379,16 +382,16 @@ replicas).
 ## Phase 6 — M1 LiveKit TLS proxy (CapRover app `livekit`)
 
 Browsers need `wss://livekit.ailab.im`. A tiny Caddy reverse-proxy CapRover app
-terminates HTTPS and forwards to the SFU.
+terminates HTTPS and forwards signaling to the Go Teachers Calls service.
 
 1. **Apps → One-Click Apps/Databases** → paste `deploy/livekit-proxy/caprover-one-click.yml`
-   → name the app **`livekit`** → default upstream `livekit-server:7880` is correct.
+   → name the app **`livekit`** → upstream `srv-captain--meet:8080`. Keep the SFU signaling port private.
 2. **HTTP Settings** → custom domain `livekit.ailab.im` → **Enable HTTPS** →
    **Force HTTPS** → turn **ON "Websocket Support"**. Container HTTP port `80`.
 
 **Verify:**
 ```sh
-curl -s https://livekit.ailab.im/       # → OK
+curl -s -o /dev/null -w '%{http_code}\n' https://livekit.ailab.im/rtc/validate  # 401 without admission
 ```
 
 ---

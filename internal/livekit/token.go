@@ -22,6 +22,7 @@ type TokenParams struct {
 	Identity string
 	Name     string
 	Host     bool
+	Managed  bool
 }
 
 // BuildJoinToken mints a LiveKit access token. Guests may publish and subscribe;
@@ -35,6 +36,12 @@ func (c *Client) BuildJoinToken(p TokenParams, ttl time.Duration) (string, error
 		CanSubscribe:         &allowed,
 		CanPublishData:       &allowed,
 		CanUpdateOwnMetadata: &allowed,
+	}
+
+	if p.Managed {
+		disabled := false
+		grant.CanUpdateOwnMetadata = &disabled
+		grant.CanPublishData = &disabled
 	}
 
 	role := RoleGuest

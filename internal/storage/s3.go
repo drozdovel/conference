@@ -76,6 +76,20 @@ func (s *S3) PresignDownload(ctx context.Context, key, filename string, ttl time
 	return u.String(), nil
 }
 
+// Open returns a seekable object for authenticated streaming and range requests.
+func (s *S3) Open(ctx context.Context, key string) (*minio.Object, time.Time, int64, error) {
+	object, err := s.client.GetObject(ctx, s.bucket, key, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, time.Time{}, 0, err
+	}
+	info, err := object.Stat()
+	if err != nil {
+		object.Close()
+		return nil, time.Time{}, 0, err
+	}
+	return object, info.LastModified, info.Size, nil
+}
+
 // Download fetches an object's full contents into memory. Unlike playback —
 // which the browser does straight from a presigned URL — post-meeting
 // transcription needs the audio bytes on the backend itself.

@@ -32,14 +32,14 @@ caproverOneClickApp:
           description: 'Caddy version — https://hub.docker.com/_/caddy/tags'
           validRegex: /^([^\s^\/])+$/
         - id: $$cap_livekit_upstream
-          label: LiveKit SFU upstream (host:port)
-          defaultValue: livekit-server:7880
-          description: Internal address of the LiveKit signaling endpoint on captain-overlay-network. The conference-livekit docker-compose stack registers the SFU as livekit-server:7880 — keep the default unless you renamed it.
+          label: Teachers Calls gateway (host:port)
+          defaultValue: srv-captain--meet:8080
+          description: Internal address of the Go Teachers Calls service on captain-overlay-network. It checks access before proxying signaling to the SFU.
           validRegex: /^.+:\d+$/
     instructions:
         start: |-
             Deploys a Caddy reverse proxy so CapRover can terminate HTTPS for
-            the self-hosted LiveKit SFU's signaling endpoint (browsers need
+            the Teachers Calls signaling gateway (browsers need
             WSS). WebSocket upgrades are forwarded automatically.
 
             Prerequisite: the LiveKit media stack (the conference-livekit
@@ -61,7 +61,7 @@ caproverOneClickApp:
             2. The conference app already expects:
                LIVEKIT_WS_URL = wss://livekit.ailab.im
 
-            The proxy forwards to $$cap_livekit_upstream. If the LiveKit stack
+            The proxy forwards to $$cap_livekit_upstream. Keep SFU port 7880 internal. If the LiveKit stack
             is not running yet, start it from deploy/livekit/docker-compose.yml.
     displayName: LiveKit Signaling Proxy
     isOfficial: false

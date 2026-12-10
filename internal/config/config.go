@@ -71,12 +71,10 @@ type RecordingConfig struct {
 
 // LiveKitConfig holds SFU connection details.
 type LiveKitConfig struct {
-	APIURL        string // backend -> LiveKit (HTTP)
-	WSURL         string // browser -> LiveKit (WebSocket)
-	APIKey        string
-	APISecret     string
-	WebhookKey    string
-	WebhookSecret string
+	APIURL    string // backend -> LiveKit (HTTP)
+	WSURL     string // browser -> LiveKit (WebSocket)
+	APIKey    string
+	APISecret string
 }
 
 // RoomConfig holds defaults applied to every LiveKit room created by the backend.
@@ -168,12 +166,10 @@ func Load() (Config, error) {
 		TeachersRoomNamespace:    env("APP_CALLS_ROOM_NAMESPACE", ""),
 
 		LiveKit: LiveKitConfig{
-			APIURL:        env("LIVEKIT_API_URL", "http://localhost:7880"),
-			WSURL:         env("LIVEKIT_WS_URL", "ws://localhost:7880"),
-			APIKey:        env("LIVEKIT_API_KEY", ""),
-			APISecret:     env("LIVEKIT_API_SECRET", ""),
-			WebhookKey:    envAny("", "LIVEKIT_WEBHOOK_API_KEY", "LIVEKIT_API_KEY"),
-			WebhookSecret: envAny("", "LIVEKIT_WEBHOOK_API_SECRET", "LIVEKIT_API_SECRET"),
+			APIURL:    env("LIVEKIT_API_URL", "http://localhost:7880"),
+			WSURL:     env("LIVEKIT_WS_URL", "ws://localhost:7880"),
+			APIKey:    env("LIVEKIT_API_KEY", ""),
+			APISecret: env("LIVEKIT_API_SECRET", ""),
 		},
 		Room: RoomConfig{
 			EmptyTimeout:     uint32(envInt("ROOM_EMPTY_TIMEOUT", 300)),
@@ -255,9 +251,6 @@ func (c Config) validate() error {
 	}
 	if c.TeachersRoomNamespace != "" && !roomNamespacePattern.MatchString(c.TeachersRoomNamespace) {
 		return fmt.Errorf("invalid APP_CALLS_ROOM_NAMESPACE")
-	}
-	if (os.Getenv("LIVEKIT_WEBHOOK_API_KEY") == "") != (os.Getenv("LIVEKIT_WEBHOOK_API_SECRET") == "") {
-		return fmt.Errorf("set LIVEKIT_WEBHOOK_API_KEY and LIVEKIT_WEBHOOK_API_SECRET together")
 	}
 	if c.TeachersCallToken != "" || c.TeachersCallWebhookURL != "" || c.TeachersCallWebhookToken != "" {
 		if len(c.TeachersCallToken) < 32 || len(c.TeachersCallWebhookToken) < 32 || c.TeachersCallToken == c.TeachersCallWebhookToken {
@@ -341,7 +334,6 @@ func callsURL(raw, secure, local, path string) bool {
 		if path == "/api/v1/internal/calls/events" && u.Scheme == "http" {
 			return u.Port() == "" || u.Port() == "80"
 		}
-	default:
 	}
 	return u.Scheme == secure
 }

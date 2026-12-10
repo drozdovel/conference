@@ -19,6 +19,8 @@ spec:
   template:
     metadata:
       labels: { app: livekit }
+      annotations:
+        platform.config-sha: "${LIVEKIT_CONFIG_SHA}"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -56,6 +58,8 @@ spec:
   template:
     metadata:
       labels: { app: livekit-egress }
+      annotations:
+        platform.config-sha: "${EGRESS_CONFIG_SHA}"
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false

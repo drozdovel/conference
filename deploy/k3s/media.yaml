@@ -1,6 +1,64 @@
 apiVersion: v1
 kind: Service
 metadata:
+  name: media-redis
+spec:
+  selector: { app: media-redis }
+  ports:
+    - { port: 6379, targetPort: redis }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: media-redis
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: media-redis }
+  template:
+    metadata:
+      labels: { app: media-redis }
+      annotations:
+        platform.config-sha: "${REDIS_CONFIG_SHA}"
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          args: [/etc/redis/redis.conf]
+          ports:
+            - { name: redis, containerPort: 6379 }
+          readinessProbe:
+            tcpSocket: { port: redis }
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 256Mi }
+          volumeMounts:
+            - { name: config, mountPath: /etc/redis, readOnly: true }
+      volumes:
+        - name: config
+          secret: { secretName: media-redis-config }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: media-redis-clients
+spec:
+  podSelector:
+    matchLabels: { app: media-redis }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - { key: app, operator: In, values: [livekit, livekit-egress] }
+      ports:
+        - { port: 6379, protocol: TCP }
+---
+apiVersion: v1
+kind: Service
+metadata:
   name: livekit
 spec:
   selector: { app: livekit }
@@ -32,8 +90,8 @@ spec:
           args: [--config, /etc/livekit/livekit.yaml]
           ports:
             - { name: signaling, containerPort: 7880 }
-            - { name: rtc-tcp, containerPort: 7881, hostPort: 7881, protocol: TCP }
-            - { name: rtc-udp, containerPort: 7882, hostPort: 7882, protocol: UDP }
+            - { name: rtc-tcp, containerPort: ${MEDIA_TCP_PORT}, hostPort: ${MEDIA_TCP_PORT}, protocol: TCP }
+            - { name: rtc-udp, containerPort: ${MEDIA_UDP_PORT}, hostPort: ${MEDIA_UDP_PORT}, protocol: UDP }
           volumeMounts:
             - { name: config, mountPath: /etc/livekit, readOnly: true }
           readinessProbe:
@@ -97,8 +155,7 @@ spec:
   ingress:
     - from:
         - namespaceSelector:
-            matchExpressions:
-              - { key: kubernetes.io/metadata.name, operator: In, values: [conference, conference-beta] }
+            matchLabels: { kubernetes.io/metadata.name: ${APP_NAMESPACE} }
           podSelector:
             matchLabels: { app: conference-api }
         - podSelector:
@@ -106,5 +163,5 @@ spec:
       ports:
         - { port: 7880, protocol: TCP }
     - ports:
-        - { port: 7881, protocol: TCP }
-        - { port: 7882, protocol: UDP }
+        - { port: ${MEDIA_TCP_PORT}, protocol: TCP }
+        - { port: ${MEDIA_UDP_PORT}, protocol: UDP }

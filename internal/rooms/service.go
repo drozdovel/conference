@@ -112,6 +112,10 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Room, error) {
 	if err := ValidatePasswordLobby(password, in.WaitingRoom); err != nil {
 		return Room{}, err
 	}
+	passwordHash, err := HashPassword(password)
+	if err != nil {
+		return Room{}, err
+	}
 
 	slug, err := s.resolveSlug(ctx, in.Slug)
 	if err != nil {
@@ -123,7 +127,7 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Room, error) {
 		Name:            name,
 		Description:     strings.TrimSpace(in.Description),
 		Status:          StatusActive,
-		Password:        password,
+		PasswordHash:    passwordHash,
 		WaitingRoom:     in.WaitingRoom,
 		PrivateSessions: in.PrivateSessions,
 		ScheduledAt:     in.ScheduledAt,
@@ -206,7 +210,11 @@ func (s *Service) Update(ctx context.Context, companyID, userID, id uuid.UUID, i
 		if len(trimmed) > maxPasswordLength {
 			return Room{}, fmt.Errorf("%w: password must be at most %d characters", ErrValidation, maxPasswordLength)
 		}
-		in.Password = &trimmed
+		hash, err := HashPassword(trimmed)
+		if err != nil {
+			return Room{}, err
+		}
+		in.Password = &hash
 	}
 	if in.MaxParticipants != nil && (*in.MaxParticipants <= 0 || *in.MaxParticipants > hardMaxPeople) {
 		return Room{}, fmt.Errorf("%w: maxParticipants must be 1..%d", ErrValidation, hardMaxPeople)

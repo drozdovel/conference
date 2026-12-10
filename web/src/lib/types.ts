@@ -103,7 +103,7 @@ export interface Room {
   status: RoomStatus
   /** password is plaintext so the host can view and share it; it is only ever
    *  returned on the authenticated room endpoints, never the public one. */
-  password: string
+  requiresPassword: boolean
   waitingRoom: boolean
   /** privateSessions restricts the room and its session history to ownerId and
    *  memberIds — even another admin cannot see it when this is on. */

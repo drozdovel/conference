@@ -234,7 +234,7 @@ function RoomCard({
           <span className="inline-flex items-center gap-1">
             <Users className="h-3 w-3" /> {room.maxParticipants}
           </span>
-          {room.password ? (
+          {room.requiresPassword ? (
             <span className="inline-flex items-center gap-1">
               <Lock className="h-3 w-3" /> пароль
             </span>

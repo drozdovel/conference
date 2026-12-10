@@ -29,7 +29,8 @@ interface Props {
  *  shape used by RoomAccessFields. */
 function roomAccessOf(room: Room): RoomAccess {
   return {
-    password: room.password,
+    password: '',
+    hasStoredPassword: room.requiresPassword,
     waitingRoom: room.waitingRoom,
     privateSessions: room.privateSessions,
     memberIds: room.memberIds ?? [],
@@ -63,7 +64,7 @@ export function RoomSettingsForm({ room, users, onUpdated, onArchived }: Props) 
     name !== room.name ||
     description !== room.description ||
     slug !== room.slug ||
-    access.password !== room.password ||
+    access.password.trim() !== '' ||
     access.waitingRoom !== room.waitingRoom ||
     access.privateSessions !== room.privateSessions ||
     !sameIds(access.memberIds, room.memberIds ?? []) ||
@@ -79,7 +80,7 @@ export function RoomSettingsForm({ room, users, onUpdated, onArchived }: Props) 
         name: name.trim(),
         description: description.trim(),
         slug: slug.trim(),
-        password: access.password,
+        ...(!access.waitingRoom ? { password: '' } : access.password.trim() ? { password: access.password } : {}),
         waitingRoom: access.waitingRoom,
         privateSessions: access.privateSessions,
         memberIds: access.memberIds,

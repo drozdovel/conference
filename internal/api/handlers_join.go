@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -37,7 +36,7 @@ func (s *Server) handlePublicRoom(w http.ResponseWriter, r *http.Request) {
 		Slug:             room.Slug,
 		Name:             room.Name,
 		Description:      room.Description,
-		RequiresPassword: room.Password != "",
+		RequiresPassword: room.RequiresPassword,
 		WaitingRoom:      room.WaitingRoom,
 	})
 }
@@ -69,8 +68,8 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 
 	// A non-empty password is checked against the room's: a match admits the
 	// joiner as a host, a mismatch is rejected so they can retry.
-	if password := strings.TrimSpace(req.Password); room.Password != "" && password != "" {
-		if subtle.ConstantTimeCompare([]byte(password), []byte(room.Password)) == 1 {
+	if password := strings.TrimSpace(req.Password); room.RequiresPassword && password != "" {
+		if room.MatchesPassword(password) {
 			s.admit(w, r, room, name, true)
 		} else {
 			writeError(w, http.StatusForbidden, "incorrect room password")

@@ -332,7 +332,7 @@ nc -vz 10.13.13.1 5432 && nc -vz 10.13.13.1 6379 && nc -vz 10.13.13.1 7880
 ```ini
 HTTP_ADDR=:8080
 CORS_ORIGINS=https://listolet.ru
-APP_CALLS_WEBHOOK_URL=https://listolet.ru/api/v1/internal/calls/events
+APP_CALLS_WEBHOOK_URL=http://<private-teachers-api>/internal/v1/calls/events
 APP_CALLS_TOKEN=<CONTROL_SECRET>
 APP_CALLS_WEBHOOK_TOKEN=<CALLBACK_SECRET>
 DATABASE_URL=postgres://postgres:<PG_PASSWORD>@srv-captain--pg:5432/postgres?sslmode=disable

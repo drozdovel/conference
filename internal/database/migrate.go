@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/botassist/conference/internal/rooms"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -98,9 +100,40 @@ func applyMigration(ctx context.Context, conn *pgxpool.Conn, name, sql string) e
 	if _, err := tx.Exec(ctx, sql); err != nil {
 		return err
 	}
+	if name == "021_legacy_room_password_hash.up.sql" {
+		if err := hashLegacyRoomPasswords(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if _, err := tx.Exec(ctx,
 		`INSERT INTO schema_migrations (version) VALUES ($1)`, name); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func hashLegacyRoomPasswords(ctx context.Context, tx pgx.Tx) error {
+	type credential struct {
+		ID       string
+		Password string
+	}
+	rows, err := tx.Query(ctx, "SELECT id::text, password FROM rooms WHERE password <> ''")
+	if err != nil {
+		return err
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowToStructByName[credential])
+	if err != nil {
+		return err
+	}
+	for _, row := range stored {
+		hash, err := rooms.HashPassword(row.Password)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE rooms SET password_hash = $2 WHERE id = $1", row.ID, hash); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, "ALTER TABLE rooms DROP COLUMN password")
+	return err
 }

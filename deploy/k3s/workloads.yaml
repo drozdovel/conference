@@ -63,7 +63,7 @@ spec:
           args: [-worker]
           envFrom:
             - configMapRef: { name: conference-config }
-            - secretRef: { name: conference-runtime }
+            - secretRef: { name: conference-render }
           env:
             - { name: FFMPEG_THREADS, value: '2' }
           resources:
@@ -85,7 +85,7 @@ spec:
           podSelector:
             matchLabels: { app: teachers-http }
         - namespaceSelector:
-            matchLabels: { kubernetes.io/metadata.name: teachers-media }
+            matchLabels: { kubernetes.io/metadata.name: ${MEDIA_NAMESPACE} }
           podSelector:
             matchLabels: { app: livekit }
         - namespaceSelector:

@@ -25,7 +25,7 @@ docker save "$CONFERENCE_IMAGE" | k3s ctr images import -
 
 kube=(k3s kubectl -n "$APP_NAMESPACE")
 render() {
-  envsubst '${CONFERENCE_IMAGE} ${TEACHERS_NAMESPACE} ${TEACHERS_DOMAIN} ${CALLS_DOMAIN} ${ROOM_NAMESPACE}' < "$1"
+  envsubst '${CONFERENCE_IMAGE} ${TEACHERS_NAMESPACE} ${TEACHERS_DOMAIN} ${CALLS_DOMAIN} ${ROOM_NAMESPACE} ${MEDIA_NAMESPACE}' < "$1"
 }
 
 migration=$(render migrate.yaml | "${kube[@]}" create -f - -o name)

@@ -109,7 +109,7 @@ func (s *Server) handleUpdateRoom(w http.ResponseWriter, r *http.Request) {
 	// Password and waiting room are coupled: validate the effective post-update
 	// pair, computed from the current room and the partial request.
 	if req.Password != nil || req.WaitingRoom != nil {
-		password := current.Password
+		password := current.PasswordHash
 		if req.Password != nil {
 			password = strings.TrimSpace(*req.Password)
 		}

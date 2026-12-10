@@ -12,6 +12,7 @@ import { UserMultiSelect } from '@/components/ui/multi-select'
  *  the password and the waiting room are coupled. */
 export interface RoomAccess {
   password: string
+  hasStoredPassword?: boolean
   waitingRoom: boolean
   privateSessions: boolean
   memberIds: string[]
@@ -20,7 +21,7 @@ export interface RoomAccess {
 /** roomAccessInvalid reports the one transient state the coupling forbids: a
  *  waiting room switched on with no password typed yet. */
 export function roomAccessInvalid(a: RoomAccess): boolean {
-  return a.waitingRoom && a.password.trim() === ''
+  return a.waitingRoom && !a.hasStoredPassword && a.password.trim() === ''
 }
 
 interface Props {
@@ -42,7 +43,7 @@ export function RoomAccessFields({ value, onChange, users, ownerId, disabled }: 
   const owner = useMemo(() => users.find((u) => u.id === ownerId), [users, ownerId])
 
   function setPassword(password: string) {
-    onChange({ ...value, password, waitingRoom: password.trim() !== '' })
+    onChange({ ...value, password, waitingRoom: value.hasStoredPassword || password.trim() !== '' })
   }
   function setWaitingRoom(waitingRoom: boolean) {
     onChange({ ...value, waitingRoom, password: waitingRoom ? value.password : '' })
@@ -82,7 +83,7 @@ export function RoomAccessFields({ value, onChange, users, ownerId, disabled }: 
               id="room-password"
               value={value.password}
               onChange={(e) => setPassword(e.target.value)}
-              placeholder="Обязателен при включённом зале ожидания"
+              placeholder={value.hasStoredPassword ? "Введите новый пароль, чтобы заменить текущий" : "Обязателен при включённом зале ожидания"}
               maxLength={100}
               disabled={disabled}
             />

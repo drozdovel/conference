@@ -26,30 +26,29 @@ const (
 // CompanyID and OwnerID are pointers because rooms created before multi-tenancy
 // have neither; every room created through the API carries both.
 //
-// Password and WaitingRoom gate the public join path. Password is stored in
-// plaintext so the host can view and share it; it is therefore only ever
-// returned on the host-authenticated room endpoints, never on the public ones.
+// PasswordHash and WaitingRoom gate the public join path.
 //
 // PrivateSessions gates the authenticated admin surface: when it is on, the
 // room and its session history are reachable only by OwnerID and the users in
 // MemberIDs. MemberIDs is populated only on single-room reads (it is omitted
 // from the rooms list to avoid a per-row query).
 type Room struct {
-	ID              uuid.UUID   `json:"id"`
-	Slug            string      `json:"slug"`
-	Name            string      `json:"name"`
-	Description     string      `json:"description"`
-	Status          Status      `json:"status"`
-	Password        string      `json:"password"`
-	WaitingRoom     bool        `json:"waitingRoom"`
-	PrivateSessions bool        `json:"privateSessions"`
-	CompanyID       *uuid.UUID  `json:"companyId,omitempty"`
-	OwnerID         *uuid.UUID  `json:"ownerId,omitempty"`
-	MemberIDs       []uuid.UUID `json:"memberIds,omitempty"`
-	ScheduledAt     *time.Time  `json:"scheduledAt,omitempty"`
-	MaxParticipants int         `json:"maxParticipants"`
-	CreatedAt       time.Time   `json:"createdAt"`
-	UpdatedAt       time.Time   `json:"updatedAt"`
+	ID               uuid.UUID   `json:"id"`
+	Slug             string      `json:"slug"`
+	Name             string      `json:"name"`
+	Description      string      `json:"description"`
+	Status           Status      `json:"status"`
+	PasswordHash     string      `json:"-"`
+	RequiresPassword bool        `json:"requiresPassword"`
+	WaitingRoom      bool        `json:"waitingRoom"`
+	PrivateSessions  bool        `json:"privateSessions"`
+	CompanyID        *uuid.UUID  `json:"companyId,omitempty"`
+	OwnerID          *uuid.UUID  `json:"ownerId,omitempty"`
+	MemberIDs        []uuid.UUID `json:"memberIds,omitempty"`
+	ScheduledAt      *time.Time  `json:"scheduledAt,omitempty"`
+	MaxParticipants  int         `json:"maxParticipants"`
+	CreatedAt        time.Time   `json:"createdAt"`
+	UpdatedAt        time.Time   `json:"updatedAt"`
 }
 
 // CreateInput is the validated payload for creating a room. CompanyID and

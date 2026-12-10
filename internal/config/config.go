@@ -24,6 +24,7 @@ type Config struct {
 
 	DatabaseURL      string
 	DatabaseMaxConns int32
+	MigrateOnStart   bool
 
 	JWTSecret                string
 	TeachersCallToken        string
@@ -148,7 +149,7 @@ type SummaryConfig struct {
 
 // Load reads .env (if present) and resolves configuration, failing fast on
 // missing required values.
-func Load() (Config, error) {
+func Load(mediaAPI bool) (Config, error) {
 	// .env is optional: in production the environment is populated directly.
 	_ = godotenv.Load()
 
@@ -158,6 +159,7 @@ func Load() (Config, error) {
 		PublicDir:        env("PUBLIC_DIR", "public"),
 		DatabaseURL:      env("DATABASE_URL", ""),
 		DatabaseMaxConns: int32(envInt("DATABASE_MAX_CONNS", 10)),
+		MigrateOnStart:   envBool("APP_CALLS_MIGRATE_ON_START", true),
 
 		JWTSecret:                env("JWT_SECRET", ""),
 		TeachersCallToken:        env("APP_CALLS_TOKEN", ""),
@@ -219,7 +221,7 @@ func Load() (Config, error) {
 		},
 	}
 
-	if err := cfg.validate(); err != nil {
+	if err := cfg.validate(mediaAPI); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -231,20 +233,18 @@ func (c Config) RecordingConfigured() bool {
 	return c.S3.Bucket != "" && c.S3.AccessKey != "" && c.S3.SecretKey != ""
 }
 
-func (c Config) validate() error {
-	var missing []string
-	required := map[string]string{
-		"DATABASE_URL":       c.DatabaseURL,
-		"LIVEKIT_API_KEY":    c.LiveKit.APIKey,
-		"LIVEKIT_API_SECRET": c.LiveKit.APISecret,
+func (c Config) validate(mediaAPI bool) error {
+	if c.DatabaseURL == "" {
+		return fmt.Errorf("missing required env var: DATABASE_URL")
 	}
-	for name, value := range required {
-		if strings.TrimSpace(value) == "" {
-			missing = append(missing, name)
-		}
+	if c.DatabaseMaxConns <= 0 {
+		return fmt.Errorf("DATABASE_MAX_CONNS must be positive")
 	}
-	if len(missing) > 0 {
-		return fmt.Errorf("missing required env vars: %s", strings.Join(missing, ", "))
+	if !mediaAPI {
+		return nil
+	}
+	if c.LiveKit.APIKey == "" || c.LiveKit.APISecret == "" {
+		return fmt.Errorf("configure LIVEKIT_API_KEY and LIVEKIT_API_SECRET")
 	}
 	if c.JWTSecret != "" && len(c.JWTSecret) < 16 {
 		return fmt.Errorf("JWT_SECRET must be at least 16 characters")
@@ -260,12 +260,9 @@ func (c Config) validate() error {
 		signaling, signalErr := url.Parse(c.LiveKit.WSURL)
 		if apiErr != nil || signalErr != nil || mediaAPI.Host == "" ||
 			(mediaAPI.Scheme != "https" && mediaAPI.Scheme != "http") || strings.EqualFold(mediaAPI.Host, signaling.Host) ||
-			!callsURL(c.TeachersCallWebhookURL, "https", "http", "/api/v1/internal/calls/events") || !callsURL(c.LiveKit.WSURL, "wss", "ws", "") {
+			!callsWebhookURL(c.TeachersCallWebhookURL) || !callsURL(c.LiveKit.WSURL, "wss", "ws", "") {
 			return fmt.Errorf("configure protected APP_CALLS_WEBHOOK_URL and LIVEKIT_WS_URL on the Teachers Calls gateway")
 		}
-	}
-	if c.DatabaseMaxConns <= 0 {
-		return fmt.Errorf("DATABASE_MAX_CONNS must be positive")
 	}
 	return nil
 }
@@ -322,6 +319,15 @@ func splitCSV(raw string) []string {
 
 var roomNamespacePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,31}$`)
 
+const (
+	callsWebhookPath       = "/internal/v1/calls/events"
+	legacyCallsWebhookPath = "/api/v1/internal/calls/events"
+)
+
+func callsWebhookURL(raw string) bool {
+	return callsURL(raw, "https", "http", callsWebhookPath) || callsURL(raw, "https", "http", legacyCallsWebhookPath)
+}
+
 func callsURL(raw, secure, local, path string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || strings.TrimSuffix(u.Path, "/") != path {
@@ -331,7 +337,7 @@ func callsURL(raw, secure, local, path string) bool {
 	case "localhost", "127.0.0.1", "::1":
 		return u.Scheme == secure || u.Scheme == local
 	case "teachers-http.teachers.svc.cluster.local", "teachers-http.teachers-beta.svc.cluster.local":
-		if path == "/api/v1/internal/calls/events" && u.Scheme == "http" {
+		if (path == callsWebhookPath || path == legacyCallsWebhookPath) && u.Scheme == "http" {
 			return u.Port() == "" || u.Port() == "80"
 		}
 	}

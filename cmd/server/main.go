@@ -36,7 +36,7 @@ func main() {
 }
 
 func run(ctx context.Context, migrate, worker bool, log *slog.Logger) error {
-	cfg, err := config.Load()
+	cfg, err := config.Load(!migrate && !worker)
 	if err != nil {
 		return err
 	}
@@ -45,8 +45,10 @@ func run(ctx context.Context, migrate, worker bool, log *slog.Logger) error {
 		return err
 	}
 	defer pool.Close()
-	if err := database.Migrate(ctx, pool); err != nil || migrate {
-		return err
+	if migrate || cfg.MigrateOnStart {
+		if err := database.Migrate(ctx, pool); err != nil || migrate {
+			return err
+		}
 	}
 	store, err := storage.NewS3(cfg.S3)
 	if err != nil {

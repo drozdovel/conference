@@ -12,7 +12,7 @@ import (
 )
 
 const roomColumns = `id, slug, name, description, status,
-	password, waiting_room, private_sessions, company_id, owner_id,
+	password_hash, waiting_room, private_sessions, company_id, owner_id,
 	scheduled_at, max_participants, created_at, updated_at`
 
 // AccessClauseSQL returns a SQL boolean predicate, true when the user bound to
@@ -57,12 +57,12 @@ func (r *Repository) Insert(ctx context.Context, room Room, memberIDs []uuid.UUI
 
 	row := tx.QueryRow(ctx, `
 		INSERT INTO rooms
-			(slug, name, description, status, password, waiting_room,
+			(slug, name, description, status, password_hash, waiting_room,
 			 private_sessions, company_id, owner_id, scheduled_at, max_participants)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		RETURNING `+roomColumns,
 		room.Slug, room.Name, room.Description, room.Status,
-		room.Password, room.WaitingRoom, room.PrivateSessions,
+		room.PasswordHash, room.WaitingRoom, room.PrivateSessions,
 		nullUUID(room.CompanyID), nullUUID(room.OwnerID), room.ScheduledAt, room.MaxParticipants)
 	out, err := scanRoom(row)
 	if isUniqueViolation(err) {
@@ -157,7 +157,7 @@ func (r *Repository) Update(ctx context.Context, companyID, userID, id uuid.UUID
 			slug             = COALESCE($3, slug),
 			name             = COALESCE($4, name),
 			description      = COALESCE($5, description),
-			password         = COALESCE($6, password),
+			password_hash    = COALESCE($6, password_hash),
 			waiting_room     = COALESCE($7, waiting_room),
 			private_sessions = COALESCE($10, private_sessions),
 			scheduled_at     = COALESCE($8, scheduled_at),
@@ -254,12 +254,13 @@ func scanRoom(row scanner) (Room, error) {
 	var room Room
 	var companyID, ownerID uuid.NullUUID
 	err := row.Scan(&room.ID, &room.Slug, &room.Name, &room.Description,
-		&room.Status, &room.Password, &room.WaitingRoom, &room.PrivateSessions,
+		&room.Status, &room.PasswordHash, &room.WaitingRoom, &room.PrivateSessions,
 		&companyID, &ownerID, &room.ScheduledAt,
 		&room.MaxParticipants, &room.CreatedAt, &room.UpdatedAt)
 	if err != nil {
 		return Room{}, err
 	}
+	room.RequiresPassword = room.PasswordHash != ""
 	if companyID.Valid {
 		id := companyID.UUID
 		room.CompanyID = &id

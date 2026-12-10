@@ -16,8 +16,7 @@ spec:
           imagePullPolicy: IfNotPresent
           args: [-migrate]
           envFrom:
-            - configMapRef: { name: conference-config }
-            - secretRef: { name: conference-runtime }
+            - secretRef: { name: conference-migration }
           resources:
             requests: { cpu: 50m, memory: 64Mi }
             limits: { memory: 256Mi }

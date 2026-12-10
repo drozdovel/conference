@@ -77,7 +77,7 @@ func (s *Server) Handler() http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	r.Route("/api/v1/calls", s.routes)
-	key := auth.NewSimpleKeyProvider(s.cfg.LiveKit.WebhookKey, s.cfg.LiveKit.WebhookSecret)
+	key := auth.NewSimpleKeyProvider(s.cfg.LiveKit.APIKey, s.cfg.LiveKit.APISecret)
 	r.Post("/api/v1/media/webhook", s.liveKitWebhook(key))
 	return r
 }

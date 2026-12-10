@@ -23,11 +23,20 @@ func Connect(ctx context.Context, databaseURL string, maxConns int32) (*pgxpool.
 		return nil, fmt.Errorf("create pool: %w", err)
 	}
 
-	pingCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	pingCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	if err := pool.Ping(pingCtx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("ping database: %w", err)
+	retry := time.NewTicker(time.Second)
+	defer retry.Stop()
+	for {
+		err := pool.Ping(pingCtx)
+		if err == nil {
+			return pool, nil
+		}
+		select {
+		case <-pingCtx.Done():
+			pool.Close()
+			return nil, fmt.Errorf("ping database: %w", err)
+		case <-retry.C:
+		}
 	}
-	return pool, nil
 }

@@ -29,21 +29,13 @@ apply_secret() {
 
 namespace teachers-media
 "${kube[@]}" label namespace teachers-media platform-redis=true platform-s3=true --overwrite
-if [[ -z $("${media[@]}" get secret livekit-keys --ignore-not-found -o name) ]]; then
-  for key in PROD BETA WEBHOOK EGRESS; do
-    printf '%s_KEY=lk_%s\n%s_SECRET=%s\n' "$key" "$(openssl rand -hex 12)" "$key" "$(openssl rand -hex 32)"
-  done > "$temp/media.env"
-  apply_secret teachers-media livekit-keys "$temp/media.env"
+if [[ -z $("${media[@]}" get secret livekit-credentials --ignore-not-found -o name) ]]; then
+  printf 'API_KEY=lk_%s\nAPI_SECRET=%s\n' "$(openssl rand -hex 12)" "$(openssl rand -hex 32)" > "$temp/media.env"
+  apply_secret teachers-media livekit-credentials "$temp/media.env"
 fi
 
-for key in PROD BETA WEBHOOK EGRESS; do
-  for field in KEY SECRET; do
-    name="${key}_$field"
-    value=$(secret_value teachers-media livekit-keys "$name")
-    [[ -n $value ]]
-    printf -v "$name" '%s' "$value"
-  done
-done
+livekit_key=$(secret_value teachers-media livekit-credentials API_KEY)
+livekit_secret=$(secret_value teachers-media livekit-credentials API_SECRET)
 redis_password=$(secret_value platform redis-auth REDIS_PASSWORD)
 redis_address=redis.platform.svc.cluster.local:6379
 cat > "$temp/livekit.yaml" <<YAML
@@ -59,12 +51,9 @@ redis:
   password: "$redis_password"
   db: 3
 keys:
-  $PROD_KEY: "$PROD_SECRET"
-  $BETA_KEY: "$BETA_SECRET"
-  $WEBHOOK_KEY: "$WEBHOOK_SECRET"
-  $EGRESS_KEY: "$EGRESS_SECRET"
+  $livekit_key: "$livekit_secret"
 webhook:
-  api_key: $WEBHOOK_KEY
+  api_key: $livekit_key
   urls:
     - http://conference-api.conference.svc.cluster.local/api/v1/media/webhook
     - http://conference-api.conference-beta.svc.cluster.local/api/v1/media/webhook
@@ -79,8 +68,8 @@ redis:
   address: $redis_address
   password: "$redis_password"
   db: 3
-api_key: $EGRESS_KEY
-api_secret: "$EGRESS_SECRET"
+api_key: $livekit_key
+api_secret: "$livekit_secret"
 ws_url: ws://livekit:7880
 insecure: true
 health_port: 8081
@@ -117,13 +106,6 @@ for environment in beta production; do
     calls_token=$(secret_value "$APP_NAMESPACE" conference-runtime APP_CALLS_TOKEN)
     webhook_token=$(secret_value "$APP_NAMESPACE" conference-runtime APP_CALLS_WEBHOOK_TOKEN)
   fi
-  if [[ $environment == beta ]]; then
-    livekit_key=$BETA_KEY
-    livekit_secret=$BETA_SECRET
-  else
-    livekit_key=$PROD_KEY
-    livekit_secret=$PROD_SECRET
-  fi
   cat > "$temp/app.env" <<ENV
 DATABASE_URL=postgresql://$role:$database_password@postgres.platform.svc.cluster.local:5432/$database
 S3_ACCESS_KEY=$s3_user
@@ -132,8 +114,6 @@ APP_CALLS_TOKEN=$calls_token
 APP_CALLS_WEBHOOK_TOKEN=$webhook_token
 LIVEKIT_API_KEY=$livekit_key
 LIVEKIT_API_SECRET=$livekit_secret
-LIVEKIT_WEBHOOK_API_KEY=$WEBHOOK_KEY
-LIVEKIT_WEBHOOK_API_SECRET=$WEBHOOK_SECRET
 ENV
   apply_secret "$APP_NAMESPACE" conference-runtime "$temp/app.env"
 
@@ -207,7 +187,10 @@ ENV
   printf 'Prepared %s using database %s and private bucket %s\n' "$APP_NAMESPACE" "$database" "$bucket"
 done
 
-envsubst '${MEDIA_NODE}' < media.yaml | "${media[@]}" apply -f -
+LIVEKIT_CONFIG_SHA=$(sha256sum < "$temp/livekit.yaml" | cut -d ' ' -f1)
+EGRESS_CONFIG_SHA=$(sha256sum < "$temp/egress.yaml" | cut -d ' ' -f1)
+export LIVEKIT_CONFIG_SHA EGRESS_CONFIG_SHA
+envsubst '${MEDIA_NODE} ${LIVEKIT_CONFIG_SHA} ${EGRESS_CONFIG_SHA}' < media.yaml | "${media[@]}" apply -f -
 for deployment in livekit livekit-egress; do
   "${media[@]}" rollout status "deployment/$deployment" --timeout=150s
 done

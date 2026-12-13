@@ -61,7 +61,7 @@ func (s *Server) handleMediaEvent(ctx context.Context, event *livekit.WebhookEve
 			return s.finishIfEmpty(ctx, room)
 		}
 	case "room_finished":
-		return s.finish(ctx, room)
+		return s.finishIfEmpty(ctx, room)
 	}
 	return nil
 }
@@ -79,6 +79,9 @@ func (s *Server) finishIfEmpty(ctx context.Context, room string) error {
 		if isHuman(p) {
 			return nil
 		}
+	}
+	if active, err := s.hasGroupRoom(ctx, room); err != nil || active {
+		return err
 	}
 	if err := s.lk.DeleteRoom(ctx, room); err != nil && !roomMissing(err) {
 		return err

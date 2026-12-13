@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/livekit/protocol/auth"
+	"github.com/livekit/protocol/livekit"
 )
 
 // Role is embedded in participant metadata so clients can render a host badge.
@@ -18,11 +19,13 @@ const (
 
 // TokenParams describes the access token to mint for one room join.
 type TokenParams struct {
-	Room     string
-	Identity string
-	Name     string
-	Host     bool
-	Managed  bool
+	Room           string
+	Identity       string
+	Name           string
+	Host           bool
+	Managed        bool
+	ListenOnly     bool
+	MicrophoneOnly bool
 }
 
 // BuildJoinToken mints a LiveKit access token. Guests may publish and subscribe;
@@ -42,6 +45,16 @@ func (c *Client) BuildJoinToken(p TokenParams, ttl time.Duration) (string, error
 		disabled := false
 		grant.CanUpdateOwnMetadata = &disabled
 		grant.CanPublishData = &disabled
+	}
+
+	if p.ListenOnly {
+		disabled := false
+		grant.CanPublish = &disabled
+	}
+	if p.MicrophoneOnly {
+		disabled := false
+		grant.CanSubscribe = &disabled
+		grant.SetCanPublishSources([]livekit.TrackSource{livekit.TrackSource_MICROPHONE})
 	}
 
 	role := RoleGuest

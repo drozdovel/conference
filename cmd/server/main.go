@@ -40,7 +40,11 @@ func run(ctx context.Context, migrate, worker bool, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	pool, err := database.Connect(ctx, cfg.DatabaseURL, cfg.DatabaseMaxConns)
+	var backgroundSize int32
+	if !worker && !migrate && cfg.DatabaseMaxConns >= 5 {
+		backgroundSize = max(1, cfg.DatabaseMaxConns/5)
+	}
+	pool, err := database.Connect(ctx, cfg.DatabaseURL, cfg.DatabaseMaxConns-backgroundSize)
 	if err != nil {
 		return err
 	}
@@ -74,12 +78,21 @@ func run(ctx context.Context, migrate, worker bool, log *slog.Logger) error {
 		return errors.New("configure APP_CALLS_TOKEN and APP_CALLS_WEBHOOK_URL")
 	}
 	calls := teachers.New(cfg, pool, store, log)
-	calls.RunWorkers(ctx)
+	background := pool
+	if backgroundSize > 0 {
+		background, err = database.Connect(ctx, cfg.DatabaseURL, backgroundSize)
+		if err != nil {
+			return err
+		}
+		defer background.Close()
+	}
+	drain := calls.RunWorkers(ctx, background)
+	defer drain()
 	return serve(ctx, cfg.HTTPAddr, calls.Handler())
 }
 
 func serve(ctx context.Context, addr string, handler http.Handler) error {
-	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
 	failure := make(chan error, 1)
 	go func() { failure <- server.ListenAndServe() }()
 	select {

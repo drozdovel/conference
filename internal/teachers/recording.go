@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/botassist/conference/internal/recording"
 	"github.com/go-chi/chi/v5"
@@ -52,30 +53,78 @@ type recordingState struct {
 }
 
 func (c *Server) changeRecording(ctx context.Context, callID uuid.UUID, mode string) (recordingState, error) {
-	tx, err := c.db.Begin(ctx)
-	if err != nil {
-		return recordingState{}, err
-	}
-	defer tx.Rollback(context.Background())
 	room := c.roomPrefix + callID.String()
-
-	var previous recordingState
-	if err := tx.QueryRow(ctx, `SELECT teachers_mode, teachers_recording_version FROM rooms
-		WHERE id = $1 AND status = 'active' AND teachers_mode IS NOT NULL FOR UPDATE`, callID).Scan(&previous.Mode, &previous.Version); err != nil {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	token := uuid.New()
+	for {
+		tag, err := c.db.Exec(ctx, `UPDATE rooms SET recording_transition=$2,transition_until=now()+interval '30 seconds'
+ WHERE id=$1 AND status='active' AND teachers_mode IS NOT NULL AND (transition_until IS NULL OR transition_until<=now())`, callID, token)
+		if err != nil {
+			return recordingState{}, err
+		}
+		if tag.RowsAffected() == 1 {
+			break
+		}
+		var exists bool
+		if err := c.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM rooms WHERE id=$1 AND status='active' AND teachers_mode IS NOT NULL)`, callID).Scan(&exists); err != nil {
+			return recordingState{}, err
+		}
+		if !exists {
+			return recordingState{}, pgx.ErrNoRows
+		}
+		select {
+		case <-ctx.Done():
+			return recordingState{}, ctx.Err()
+		case <-time.After(150 * time.Millisecond):
+		}
+	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stop()
+		_, _ = c.db.Exec(cleanup, `UPDATE rooms SET recording_transition=NULL,transition_until=NULL WHERE id=$1 AND recording_transition=$2`, callID, token)
+		c.wakeCaptureWorkers()
+	}()
+	// Starts already in flight may still register. New claims skip this room.
+	if err := c.waitForCaptures(ctx, room); err != nil {
 		return recordingState{}, err
 	}
-	repo := recording.NewRepository(tx)
+	var previous recordingState
+	if err := c.db.QueryRow(ctx, `SELECT teachers_mode, teachers_recording_version FROM rooms
+		WHERE id = $1 AND status = 'active' AND recording_transition=$2`, callID, token).Scan(&previous.Mode, &previous.Version); err != nil {
+		return recordingState{}, err
+	}
+	repo := recording.NewRepository(c.db)
 	active, err := repo.ActiveSessionByRoom(ctx, room)
 	if err != nil && !errors.Is(err, recording.ErrNotFound) {
 		return recordingState{}, err
 	}
 	if previous.Mode == mode && ((mode == "off") == (active.ID == uuid.Nil)) {
-		return previous, tx.Commit(ctx)
+		return previous, nil
+	}
+	var participants []*livekit.ParticipantInfo
+	if mode != "off" {
+		participants, err = c.lk.ListParticipants(ctx, room)
+		if err != nil {
+			return recordingState{}, err
+		}
 	}
 	if active.ID != uuid.Nil {
 		if err := c.stopCaptures(ctx, repo, active.ID); err != nil {
 			return recordingState{}, err
 		}
+	}
+	tx, err := c.db.Begin(ctx)
+	if err != nil {
+		return recordingState{}, err
+	}
+	defer tx.Rollback(context.Background())
+	var valid bool
+	if err := tx.QueryRow(ctx, `SELECT true FROM rooms WHERE id=$1 AND status='active' AND recording_transition=$2 AND transition_until>now() FOR UPDATE`, callID, token).Scan(&valid); err != nil {
+		return recordingState{}, err
+	}
+	repo = recording.NewRepository(tx)
+	if active.ID != uuid.Nil {
 		if err := repo.CompleteSession(ctx, active.ID, recording.SessionCompleted, ""); err != nil {
 			return recordingState{}, err
 		}
@@ -86,10 +135,6 @@ func (c *Server) changeRecording(ctx context.Context, callID uuid.UUID, mode str
 		err := tx.QueryRow(ctx, `INSERT INTO recording_sessions (room_id, room_session_id, livekit_room, started_by, teachers_mode)
 			SELECT $1, id, $2, 'Teachers', $3 FROM room_sessions WHERE room_id = $1 AND status = 'live'
 			RETURNING id`, callID, room, mode).Scan(&sessionID)
-		if err != nil {
-			return recordingState{}, err
-		}
-		participants, err := c.lk.ListParticipants(ctx, room)
 		if err != nil {
 			return recordingState{}, err
 		}
@@ -116,6 +161,22 @@ func (c *Server) changeRecording(ctx context.Context, callID uuid.UUID, mode str
 		return recordingState{}, err
 	}
 	return state, tx.Commit(ctx)
+}
+
+func (c *Server) waitForCaptures(ctx context.Context, room string) error {
+	for {
+		var busy bool
+		err := c.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM teachers_track_jobs
+			WHERE room=$1 AND lease_id IS NOT NULL AND completed_at IS NULL AND retry_at>now())`, room).Scan(&busy)
+		if err != nil || !busy {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 func (c *Server) stopCaptures(ctx context.Context, repo *recording.Repository, id uuid.UUID) error {
@@ -146,19 +207,28 @@ func (c *Server) capturePublishedTrack(ctx context.Context, room string, partici
 		return err
 	}
 	defer tx.Rollback(context.Background())
-	var active bool
-	if err := tx.QueryRow(ctx, "SELECT status = 'active' FROM rooms WHERE slug = $1 FOR UPDATE", room).Scan(&active); err != nil {
+	var active, switching bool
+	if err := tx.QueryRow(ctx, "SELECT status = 'active', COALESCE(transition_until > now(),false) FROM rooms WHERE slug = $1 FOR SHARE", room).Scan(&active, &switching); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		return err
+	}
+	if switching {
+		return errors.New("recording transition in progress")
 	}
 	if active {
 		if err := enqueueTrack(ctx, tx, room, participant, track); err != nil {
 			return err
 		}
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	if active {
+		c.wakeCaptureWorkers()
+	}
+	return nil
 }
 
 func enqueueTrack(ctx context.Context, db recording.DB, room string, participant *livekit.ParticipantInfo, track *livekit.TrackInfo) error {

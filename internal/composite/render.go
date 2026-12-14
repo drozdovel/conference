@@ -225,12 +225,17 @@ func (s *Service) waitForCapturesFiltered(ctx context.Context, roomSessionID uui
 	deadline := time.Now().Add(captureReadyTimeout)
 	settleStart := time.Now()
 	prevReady := -1
+	var kinds []string
+	for _, kind := range []recording.FileKind{recording.KindParticipantAudio, recording.KindParticipantVideo, recording.KindScreenShare} {
+		if accept(kind) {
+			kinds = append(kinds, string(kind))
+		}
+	}
 	for i := 0; ; i++ {
-		files, pending, err := s.gatherCaptureFilesFiltered(ctx, roomSessionID, accept)
+		ready, pending, err := s.recordings.CaptureCounts(ctx, roomSessionID, kinds)
 		if err != nil {
 			return nil, err
 		}
-		ready := len(files)
 		if ready != prevReady {
 			// The set is still moving — reset the settle window. We only
 			// return once it has been stable for captureSettleWindow.
@@ -243,13 +248,20 @@ func (s *Service) waitForCapturesFiltered(ctx context.Context, roomSessionID uui
 				"ready", ready, "still_pending", pending,
 				"settled_for", time.Since(settleStart).Round(time.Second))
 		}
-		if !pending && time.Since(settleStart) >= captureSettleWindow {
-			return files, nil
-		}
-		if time.Now().After(deadline) {
-			s.log.Warn("composite: capture wait timed out — rendering what is ready",
-				"roomSession", roomSessionID, "label", label, "ready", ready)
-			return files, nil
+		expired := time.Now().After(deadline)
+		if expired || (!pending && time.Since(settleStart) >= captureSettleWindow) {
+			files, stillPending, err := s.gatherCaptureFilesFiltered(ctx, roomSessionID, accept)
+			if err != nil {
+				return nil, err
+			}
+			if expired {
+				s.log.Warn("composite: capture wait timed out", "roomSession", roomSessionID, "ready", len(files))
+				return files, nil
+			}
+			if !stillPending && len(files) == ready {
+				return files, nil
+			}
+			settleStart = time.Now()
 		}
 		select {
 		case <-ctx.Done():

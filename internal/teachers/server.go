@@ -2,10 +2,12 @@ package teachers
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/botassist/conference/internal/config"
@@ -19,18 +21,24 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/livekit/protocol/auth"
+	"golang.org/x/sync/singleflight"
 )
 
 type Server struct {
-	cfg        config.Config
-	db         *pgxpool.Pool
-	http       *http.Client
-	log        *slog.Logger
-	lk         *lk.Client
-	s3         *storage.S3
-	sessions   *session.Service
-	recording  *recording.Service
-	roomPrefix string
+	sockets             chan struct{}
+	captureReady        chan struct{}
+	background          *pgxpool.Pool
+	prepares, finishing singleflight.Group
+	admission           admission
+	cfg                 config.Config
+	db                  *pgxpool.Pool
+	http                *http.Client
+	log                 *slog.Logger
+	lk                  *lk.Client
+	s3                  *storage.S3
+	sessions            *session.Service
+	recording           *recording.Service
+	roomPrefix          string
 }
 
 func New(cfg config.Config, db *pgxpool.Pool, store *storage.S3, log *slog.Logger) *Server {
@@ -43,7 +51,12 @@ func New(cfg config.Config, db *pgxpool.Pool, store *storage.S3, log *slog.Logge
 	if cfg.TeachersRoomNamespace != "" {
 		prefix += cfg.TeachersRoomNamespace + ":"
 	}
-	return &Server{cfg: cfg, db: db, log: log, lk: client, s3: store, roomPrefix: prefix,
+	limit := cfg.SignalingLimit
+	if limit == 0 {
+		limit = 2048
+	}
+	return &Server{sockets: make(chan struct{}, limit), captureReady: make(chan struct{}, 3),
+		cfg: cfg, db: db, log: log, lk: client, s3: store, roomPrefix: prefix,
 		sessions:  session.NewService(session.NewRepository(db)),
 		recording: recording.NewService(recording.NewRepository(db), client, egressS3, store, log),
 		http: &http.Client{Timeout: 5 * time.Second,
@@ -70,23 +83,52 @@ func (s *Server) Handler() http.Handler {
 	}
 	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	r.Get("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		if err := s.db.Ping(r.Context()); err != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 750*time.Millisecond)
+		defer cancel()
+		if err := s.db.Ping(ctx); err != nil {
 			writeError(w, http.StatusServiceUnavailable, "database unavailable")
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	r.Route("/api/v1/calls", s.routes)
+	r.Get("/metrics", s.metrics)
+	r.With(middleware.Throttle(512)).Route("/api/v1/calls", s.routes)
 	key := auth.NewSimpleKeyProvider(s.cfg.LiveKit.APIKey, s.cfg.LiveKit.APISecret)
-	r.Post("/api/v1/media/webhook", s.liveKitWebhook(key))
+	r.With(middleware.Throttle(256), middleware.Timeout(15*time.Second)).Post("/api/v1/media/webhook", s.liveKitWebhook(key))
 	return r
 }
 
-func (s *Server) RunWorkers(ctx context.Context) {
-	go s.runOutbox(ctx)
-	go s.watchAccess(ctx)
-	for range 3 {
-		go s.runCaptures(ctx)
+func (s *Server) metrics(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	s.admission.mu.Lock()
+	queued := s.admission.queued
+	s.admission.mu.Unlock()
+	fmt.Fprintf(w, "conference_signaling_active %d\nconference_signaling_limit %d\nconference_admission_pending %d\n", len(s.sockets), cap(s.sockets), queued)
+	for role, pool := range map[string]*pgxpool.Pool{"api": s.db, "background": s.background} {
+		if pool == nil || role == "background" && pool == s.db {
+			continue
+		}
+		stats := pool.Stat()
+		for name, value := range map[string]any{
+			"acquired": stats.AcquiredConns(), "limit": stats.MaxConns(), "idle": stats.IdleConns(),
+			"wait_total": stats.EmptyAcquireCount(), "acquire_seconds_total": stats.AcquireDuration().Seconds(),
+			"cancel_total": stats.CanceledAcquireCount(),
+		} {
+			fmt.Fprintf(w, "conference_pg_%s{role=%q} %v\n", name, role, value)
+		}
 	}
-	go s.runMaintenance(ctx)
+}
+
+// RunWorkers starts the media queues with their share of the connection budget.
+// Drain them before closing either pool, including capture compensation on shutdown.
+func (s *Server) RunWorkers(ctx context.Context, pool *pgxpool.Pool) func() {
+	s.background = pool
+	worker := New(s.cfg, pool, s.s3, s.log)
+	worker.captureReady = s.captureReady
+	ctx, cancel := context.WithCancel(ctx)
+	var jobs sync.WaitGroup
+	for _, run := range []func(context.Context){worker.runOutbox, worker.watchAccess, worker.runCaptures, worker.runCaptures, worker.runCaptures, worker.runMaintenance} {
+		jobs.Go(func() { run(ctx) })
+	}
+	return func() { cancel(); jobs.Wait() }
 }

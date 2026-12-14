@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"time"
 
@@ -14,13 +15,16 @@ import (
 )
 
 func (c *Server) runOutbox(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+	delay := time.Second
+
 	for {
 		for range 50 {
 			found, err := c.deliverNext(ctx)
 			if err != nil && ctx.Err() == nil {
 				c.log.Warn("Teachers webhook outbox", "err", err)
+			}
+			if found {
+				delay = time.Second
 			}
 			if !found || err != nil {
 				break
@@ -29,7 +33,8 @@ func (c *Server) runOutbox(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-time.After(delay + time.Duration(rand.IntN(200))*time.Millisecond):
+			delay = min(delay*2, 3*time.Second)
 		}
 	}
 }
@@ -76,8 +81,6 @@ func (c *Server) deliver(ctx context.Context, payload []byte) error {
 }
 
 func (c *Server) runCaptures(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
 	for {
 		for range 50 {
 			found, err := c.captureNext(ctx)
@@ -91,52 +94,104 @@ func (c *Server) runCaptures(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-c.captureReady:
+		case <-time.After(time.Second):
+			// Retry due jobs and notice work committed by another replica.
+		}
+	}
+}
+
+func (c *Server) wakeCaptureWorkers() {
+	for range cap(c.captureReady) {
+		select {
+		case c.captureReady <- struct{}{}:
+		default:
+			return
 		}
 	}
 }
 
 func (c *Server) captureNext(ctx context.Context) (bool, error) {
-	tx, err := c.db.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer tx.Rollback(context.Background())
-	var room, track, identity, name string
-	var recordingID uuid.UUID
-	var kind recording.FileKind
-	err = tx.QueryRow(ctx, `SELECT job.recording_id, job.room, job.track, job.kind, job.identity, job.name
-	    FROM teachers_track_jobs job JOIN rooms room ON room.slug = job.room
-	    WHERE job.completed_at IS NULL AND job.retry_at <= now()
-	    ORDER BY job.retry_at, job.track LIMIT 1 FOR UPDATE OF job, room SKIP LOCKED`).Scan(&recordingID, &room, &track, &kind, &identity, &name)
+	lease := uuid.New()
+	var f recording.File
+	var room string
+	var active bool
+	err := c.db.QueryRow(ctx, `WITH candidate AS (
+    SELECT job.recording_id,job.track,r.status='active' AND rec.status='active' AND NOT EXISTS (
+      SELECT 1 FROM recording_files f WHERE f.session_id=job.recording_id AND f.track_sid=job.track
+       AND f.status IN ('starting','active')) AS active
+    FROM teachers_track_jobs job JOIN rooms r ON r.slug=job.room
+    JOIN recording_sessions rec ON rec.id=job.recording_id
+    WHERE job.completed_at IS NULL AND job.retry_at<=now()
+      AND (r.status='active' OR rec.status<>'active')
+      AND (r.transition_until IS NULL OR r.transition_until<=now())
+    ORDER BY job.retry_at,job.track LIMIT 1 FOR UPDATE OF job,r SKIP LOCKED)
+    UPDATE teachers_track_jobs j SET lease_id=$1,retry_at=now()+interval '30 seconds'
+    FROM candidate c WHERE j.recording_id=c.recording_id AND j.track=c.track
+    RETURNING j.recording_id,j.room,j.track,j.kind,j.identity,j.name,c.active`, lease).Scan(&f.SessionID, &room, &f.TrackSID, &f.Kind, &f.ParticipantIdentity, &f.ParticipantName, &active)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	var active bool
-	err = tx.QueryRow(ctx, `SELECT rec.status = 'active' AND room.status = 'active'
-	    FROM recording_sessions rec JOIN rooms room ON room.id = rec.room_id
-	    WHERE rec.id = $1`, recordingID).Scan(&active)
-	if err != nil {
-		return false, err
-	}
 	var captureErr error
 	if active {
-		captureCtx, stop := context.WithTimeout(ctx, trackCaptureTimeout)
-		captureErr = c.recording.WithRepository(recording.NewRepository(tx)).CaptureTrack(captureCtx, room, kind, track, identity, name)
-		stop()
+		budget, cancel := context.WithTimeout(ctx, trackCaptureTimeout)
+		f, captureErr = c.recording.StartCapture(budget, room, f)
+		cancel()
 	}
-	if captureErr != nil {
-		_, err = tx.Exec(ctx, `UPDATE teachers_track_jobs SET attempts = attempts + 1, error = $3,
-		    completed_at = CASE WHEN attempts >= 4 THEN now() END,
-		    retry_at = now() + make_interval(secs => 2 ^ attempts) WHERE recording_id = $1 AND track = $2`, recordingID, track, captureErr.Error())
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	registered, err := c.completeCapture(cleanup, f, lease, captureErr)
+	if f.EgressID != "" && !registered {
+		// A dropped COMMIT reply can still mean the file was committed.
+		if err != nil {
+			verify, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+			file, lookup := recording.NewRepository(c.db).FileByEgressID(verify, f.EgressID)
+			cancel()
+			if lookup == nil && file.SessionID == f.SessionID {
+				return true, nil
+			}
+		}
+		stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if stopErr := c.lk.StopEgress(stop, f.EgressID); stopErr != nil {
+			c.log.Error("stop unregistered egress", "egress", f.EgressID, "err", stopErr)
+		}
+	}
+	return true, err
+}
+
+func (c *Server) completeCapture(ctx context.Context, f recording.File, lease uuid.UUID, captureErr error) (bool, error) {
+	tx, err := c.db.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(context.Background())
+	var active, roomActive bool
+	err = tx.QueryRow(ctx, `SELECT rec.status='active' AND j.retry_at>now(), r.status='active'
+ FROM teachers_track_jobs j JOIN recording_sessions rec ON rec.id=j.recording_id JOIN rooms r ON r.id=rec.room_id
+ WHERE j.recording_id=$1 AND j.track=$2 AND j.lease_id=$3 FOR UPDATE OF r,j,rec`, f.SessionID, f.TrackSID, lease).Scan(&active, &roomActive)
+	if err != nil {
+		return false, err
+	}
+	register := active && captureErr == nil && f.EgressID != ""
+	if register {
+		if _, err = recording.NewRepository(tx).InsertFile(ctx, f); err != nil {
+			return false, err
+		}
+	}
+	if captureErr != nil && active && roomActive {
+		_, err = tx.Exec(ctx, `UPDATE teachers_track_jobs SET lease_id=NULL, attempts=attempts+1,error=$3,
+ completed_at=CASE WHEN attempts>=4 THEN now() END,retry_at=now()+make_interval(secs=>2^attempts)
+ WHERE recording_id=$1 AND track=$2`, f.SessionID, f.TrackSID, captureErr.Error())
 	} else {
-		_, err = tx.Exec(ctx, `UPDATE teachers_track_jobs SET completed_at = now(), error = NULL WHERE recording_id = $1 AND track = $2`, recordingID, track)
+		_, err = tx.Exec(ctx, `UPDATE teachers_track_jobs SET lease_id=NULL,completed_at=now(),error=NULL WHERE recording_id=$1 AND track=$2`, f.SessionID, f.TrackSID)
 	}
 	if err != nil {
 		return false, err
 	}
-	return true, tx.Commit(ctx)
+	err = tx.Commit(ctx)
+	return register && err == nil, err
 }

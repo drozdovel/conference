@@ -40,6 +40,11 @@ func (c *Server) authorize(next http.Handler) http.Handler {
 			writeError(w, http.StatusUnauthorized, "invalid integration token")
 			return
 		}
+		if !strings.Contains(r.URL.Path, "/files/") {
+			ctx, stop := context.WithTimeout(r.Context(), 20*time.Second)
+			defer stop()
+			r = r.WithContext(ctx)
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -92,7 +97,7 @@ func (c *Server) provision(ctx context.Context, id uuid.UUID, mode string) (stri
 	if current != mode {
 		return "conflict", nil
 	}
-	if err := c.lk.EnsureRoom(ctx, slug, c.cfg.Room.MaxParticipants); err != nil {
+	if err := c.ensureRoom(ctx, slug, c.cfg.Room.MaxParticipants, true); err != nil {
 		return status, err
 	}
 	if _, err := c.sessions.EnsureLive(ctx, id, slug); err != nil {
@@ -120,17 +125,7 @@ func (c *Server) join(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid participant")
 		return
 	}
-	var active bool
-	err = c.db.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM rooms WHERE id = $1 AND teachers_mode IS NOT NULL AND status = 'active')`, id).Scan(&active)
-	if err != nil {
-		c.failure(w, err)
-		return
-	}
-	if !active {
-		writeError(w, http.StatusGone, "call ended")
-		return
-	}
-	if err := c.lk.EnsureRoom(r.Context(), c.roomPrefix+id.String(), c.cfg.Room.MaxParticipants); err != nil {
+	if err := c.ensureRoom(r.Context(), c.roomPrefix+id.String(), c.cfg.Room.MaxParticipants, true); err != nil {
 		c.failure(w, err)
 		return
 	}
@@ -284,6 +279,10 @@ func (c *Server) download(w http.ResponseWriter, r *http.Request) {
 }
 
 func (c *Server) failure(w http.ResponseWriter, err error) {
+	if errors.Is(err, errCallEnded) {
+		writeError(w, http.StatusGone, "call ended")
+		return
+	}
 	c.log.Error("Teachers call", "err", err)
 	writeError(w, http.StatusBadGateway, "call service unavailable")
 }

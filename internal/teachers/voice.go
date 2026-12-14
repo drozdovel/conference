@@ -50,26 +50,15 @@ func (s *Server) joinVoice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid voice participant")
 		return
 	}
-	var active bool
-	if err := s.db.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM rooms WHERE id = $1 AND teachers_mode IS NOT NULL AND status = 'active')`, id).Scan(&active); err != nil {
+	room := s.roomPrefix + id.String() + "/" + channel
+	capacity := s.cfg.Room.MaxParticipants
+	if input.AudienceCalls > 0 {
+		// Include the speaker and stay within the participant authorization batch limit.
+		capacity = uint32(min(uint64(capacity)*uint64(input.AudienceCalls)+1, 500))
+	}
+	if err := s.ensureRoom(r.Context(), room, capacity, input.Role != "listener"); err != nil {
 		s.failure(w, err)
 		return
-	}
-	if !active {
-		writeError(w, http.StatusGone, "call ended")
-		return
-	}
-	room := s.roomPrefix + id.String() + "/" + channel
-	if input.Role != "listener" {
-		capacity := s.cfg.Room.MaxParticipants
-		if input.AudienceCalls > 0 {
-			// Include the speaker and stay within the participant authorization batch limit.
-			capacity = uint32(min(uint64(capacity)*uint64(input.AudienceCalls)+1, 500))
-		}
-		if err := s.lk.EnsureRoom(r.Context(), room, capacity); err != nil {
-			s.failure(w, err)
-			return
-		}
 	}
 	token, err := s.lk.BuildJoinToken(lk.TokenParams{Room: room, Identity: input.Identity, Name: input.Name, Managed: true,
 		ListenOnly: input.Role == "listener", MicrophoneOnly: input.Role == "speaker"}, time.Minute)

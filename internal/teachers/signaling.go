@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -45,12 +47,20 @@ func (s *Server) signaling(target *url.URL) http.HandlerFunc {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		allowed, err := s.allowedParticipants(r.Context(), callID, channel, []string{verifier.Identity()})
+		select {
+		case s.sockets <- struct{}{}:
+			defer func() { <-s.sockets }()
+		default:
+			w.Header().Set("Retry-After", "2")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		allowed, err := s.checkJoin(r.Context(), audience{callID, channel}, verifier.Identity())
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
-		if !allowed[verifier.Identity()] {
+		if !allowed {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -89,10 +99,13 @@ func (s *Server) allowedParticipants(ctx context.Context, callID, channel string
 	req.Header.Set("Authorization", "Bearer "+s.cfg.TeachersCallWebhookToken)
 	resp, err := s.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errTransient, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if resp.StatusCode == 502 || resp.StatusCode == 503 || resp.StatusCode == 504 {
+			return nil, fmt.Errorf("%w: HTTP %d", errTransient, resp.StatusCode)
+		}
 		return nil, fmt.Errorf("participant authorization returned HTTP %d", resp.StatusCode)
 	}
 	var permitted []string
@@ -106,6 +119,8 @@ func (s *Server) allowedParticipants(ctx context.Context, callID, channel string
 	return allowed, nil
 }
 
+var errTransient = errors.New("participant authorization unavailable")
+
 func (s *Server) watchAccess(ctx context.Context) {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
@@ -114,6 +129,9 @@ func (s *Server) watchAccess(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if !s.claimScan(ctx, "access", 4) {
+				continue
+			}
 			if err := s.recheckRooms(ctx); err != nil && ctx.Err() == nil {
 				s.log.Warn("recheck call access", "err", err)
 			}
@@ -122,24 +140,39 @@ func (s *Server) watchAccess(ctx context.Context) {
 }
 
 func (s *Server) recheckRooms(ctx context.Context) error {
-	rooms, err := s.lk.ListRooms(ctx)
+	list, cancel := context.WithTimeout(ctx, 4*time.Second)
+	rooms, err := s.lk.ListRooms(list)
+	cancel()
 	if err != nil {
 		return err
 	}
+	var g sync.WaitGroup
+	defer g.Wait()
+	gate := make(chan struct{}, 4)
 	for _, room := range rooms {
 		callID, channel, ownRoom := s.mediaRoom(room.Name)
 		if !ownRoom || room.NumParticipants == 0 {
 			continue
 		}
-		if err := s.recheckRoom(ctx, room.Name, callID, channel); err != nil {
-			s.log.Warn("recheck room access", "room", room.Name, "err", err)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case gate <- struct{}{}:
 		}
+		g.Go(func() {
+			defer func() { <-gate }()
+			if err := s.recheckRoom(ctx, room.Name, callID, channel); err != nil {
+				s.log.Warn("recheck room access", "room", room.Name, "err", err)
+			}
+		})
 	}
 	return nil
 }
 
 func (s *Server) recheckRoom(ctx context.Context, room, callID, channel string) error {
-	participants, err := s.lk.ListParticipants(ctx, room)
+	list, stop := context.WithTimeout(ctx, 4*time.Second)
+	participants, err := s.lk.ListParticipants(list, room)
+	stop()
 	if err != nil {
 		return err
 	}
@@ -154,14 +187,30 @@ func (s *Server) recheckRoom(ctx context.Context, room, callID, channel string) 
 	}
 	allowed := map[string]bool{}
 	if len(humans) != 0 {
-		allowed, err = s.allowedParticipants(ctx, callID, channel, humans)
+		budget, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		allowed, err = s.allowedParticipants(budget, callID, channel, humans)
+		if errors.Is(err, errTransient) && budget.Err() == nil {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(100 * time.Millisecond):
+			}
+			allowed, err = s.allowedParticipants(budget, callID, channel, humans)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			s.log.Warn("call access unavailable", "room", room, "err", err)
 		}
 	}
 	for _, p := range participants {
 		if isHuman(p) && !allowed[p.Identity] {
-			if err := s.lk.RemoveParticipant(ctx, room, p.Identity); err != nil && !roomMissing(err) {
+			budget, stop := context.WithTimeout(ctx, 3*time.Second)
+			err := s.lk.RemoveParticipant(budget, room, p.Identity)
+			stop()
+			if err != nil && !roomMissing(err) {
 				s.log.Warn("disconnect revoked participant", "room", room, "err", err)
 			}
 		}

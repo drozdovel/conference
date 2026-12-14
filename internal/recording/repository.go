@@ -166,6 +166,17 @@ func (r *Repository) FilesBySession(ctx context.Context, sessionID uuid.UUID) ([
 	return r.files(ctx, "session_id = $1", sessionID)
 }
 
+// CaptureCounts reads only the readiness state during FFmpeg's settle window.
+func (r *Repository) CaptureCounts(ctx context.Context, roomSessionID uuid.UUID, kinds []string) (int, bool, error) {
+	var ready int
+	var pending bool
+	err := r.pool.QueryRow(ctx, `SELECT count(*) FILTER(WHERE f.status='complete' AND f.s3_key<>''),
+ coalesce(bool_or(f.status IN ('starting','active') OR (f.status='complete' AND coalesce(f.s3_key,'')='')),false)
+ FROM recording_files f JOIN recording_sessions s ON f.session_id=s.id
+ WHERE s.room_session_id=$1 AND f.kind=ANY($2::text[])`, roomSessionID, kinds).Scan(&ready, &pending)
+	return ready, pending, err
+}
+
 // FilesByRoomSession returns files spanning all recording intervals of one call.
 func (r *Repository) FilesByRoomSession(ctx context.Context, roomSessionID uuid.UUID) ([]File, error) {
 	return r.files(ctx, "session_id IN (SELECT id FROM recording_sessions WHERE room_session_id = $1)", roomSessionID)
@@ -325,9 +336,11 @@ func (r *Repository) ApplyEgressUpdate(ctx context.Context, egressID string, u E
 // webhook was missed while the server was unavailable.
 func (r *Repository) UnfinishedFilesBefore(ctx context.Context, before time.Time) ([]File, error) {
 	rows, err := r.pool.Query(ctx, `
-		SELECT `+fileColumns+` FROM recording_files
-		WHERE status IN ('starting', 'active') AND created_at < $1
-		ORDER BY created_at`, before)
+		UPDATE recording_files SET reconcile_at = now() + interval '1 minute'
+        WHERE id IN (SELECT id FROM recording_files
+            WHERE status IN ('starting','active') AND created_at < $1 AND reconcile_at <= now()
+            ORDER BY reconcile_at,created_at LIMIT 100 FOR UPDATE SKIP LOCKED)
+        RETURNING `+fileColumns+``, before)
 	if err != nil {
 		return nil, fmt.Errorf("query unfinished files: %w", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/botassist/conference/internal/config"
@@ -150,6 +151,18 @@ func (s *Service) CaptureTrack(ctx context.Context, livekitRoom string, kind Fil
 	return nil
 }
 
+// StartCapture launches media I/O only. The caller must commit the file under
+// its job lease or stop the unregistered egress.
+func (s *Service) StartCapture(ctx context.Context, room string, file File) (File, error) {
+	file.S3Key = s.trackObjectKey(room, file.SessionID.String(), file.Kind, file.TrackSID)
+	id, err := s.startCaptureEgress(ctx, room, file.Kind, file.TrackSID, file.S3Key)
+	file.EgressID = id
+	if err == nil && id == "" {
+		err = errors.New("capture returned no egress id")
+	}
+	return file, err
+}
+
 func (s *Service) startCaptureEgress(ctx context.Context, room string, kind FileKind, trackSID, key string) (string, error) {
 	switch kind {
 	case KindParticipantAudio:
@@ -281,8 +294,21 @@ func (s *Service) ReconcileStaleFiles(ctx context.Context, minAge time.Duration)
 		s.log.Error("reconcile: list unfinished files", "err", err)
 		return
 	}
+	var tasks sync.WaitGroup
+	defer tasks.Wait()
+	gate := make(chan struct{}, 3)
 	for _, f := range files {
-		s.reconcileFile(ctx, f)
+		select {
+		case <-ctx.Done():
+			return
+		case gate <- struct{}{}:
+		}
+		tasks.Go(func() {
+			defer func() { <-gate }()
+			budget, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			s.reconcileFile(budget, f)
+		})
 	}
 }
 

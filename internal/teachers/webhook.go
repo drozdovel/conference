@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/botassist/conference/internal/recording"
@@ -71,6 +72,14 @@ func isHuman(p *livekit.ParticipantInfo) bool {
 }
 
 func (s *Server) finishIfEmpty(ctx context.Context, room string) error {
+	_, err, _ := s.finishing.Do(room, func() (any, error) {
+		budget, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		return nil, s.closeEmpty(budget, room)
+	})
+	return err
+}
+func (s *Server) closeEmpty(ctx context.Context, room string) error {
 	participants, err := s.lk.ListParticipants(ctx, room)
 	if err != nil && !roomMissing(err) {
 		return err
@@ -90,10 +99,18 @@ func (s *Server) finishIfEmpty(ctx context.Context, room string) error {
 }
 
 func (s *Server) finish(ctx context.Context, room string) error {
+	// Archiving prevents new starts. Keep the recording active until the leases
+	// issued before archiving have registered their files or expired.
 	if _, err := s.db.Exec(ctx, `UPDATE rooms SET status = 'archived' WHERE slug = $1 AND teachers_mode IS NOT NULL AND status = 'active'`, room); err != nil {
 		return err
 	}
-	s.recording.OnRoomFinished(ctx, room)
+	if err := s.waitForCaptures(ctx, room); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(ctx, `UPDATE recording_sessions SET status='completed', ended_at=now()
+		WHERE livekit_room=$1 AND teachers_mode IS NOT NULL AND status='active'`, room); err != nil {
+		return err
+	}
 	_, err := s.sessions.End(ctx, room)
 	if errors.Is(err, session.ErrNotFound) {
 		return nil
@@ -109,6 +126,9 @@ func (s *Server) runMaintenance(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if !s.claimScan(ctx, "maintenance", 55) {
+				continue
+			}
 			s.sweep(ctx)
 			s.recording.ReconcileStaleFiles(ctx, 2*time.Minute)
 		}
@@ -121,7 +141,27 @@ func (s *Server) sweep(ctx context.Context) {
 		s.log.Warn("find stale calls", "err", err)
 		return
 	}
+	if len(meetings) == 0 {
+		return
+	}
+	rooms, err := s.lk.ListRooms(ctx)
+	if err != nil {
+		s.log.Warn("list active calls", "err", err)
+		return
+	}
+	occupied := map[string]bool{}
+	for _, r := range rooms {
+		if r.NumParticipants > 0 {
+			occupied[r.Name] = true
+		}
+		if main, _, group := strings.Cut(r.Name, "/group:"); group {
+			occupied[main] = true
+		}
+	}
 	for _, meeting := range meetings {
+		if occupied[meeting.LiveKitRoom] {
+			continue
+		}
 		if _, ownRoom := s.callID(meeting.LiveKitRoom); !ownRoom {
 			continue
 		}

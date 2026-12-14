@@ -21,8 +21,11 @@ spec:
           envFrom:
             - configMapRef: { name: conference-config }
             - secretRef: { name: conference-runtime }
+          env:
+            - { name: GOMEMLIMIT, value: 390MiB }
           readinessProbe:
             httpGet: { path: /readyz, port: http }
+            timeoutSeconds: 2
             periodSeconds: 5
           livenessProbe:
             httpGet: { path: /healthz, port: http }

@@ -31,6 +31,7 @@ type Config struct {
 	TeachersCallWebhookURL   string
 	TeachersCallWebhookToken string
 	TeachersRoomNamespace    string
+	SignalingLimit           int
 
 	LiveKit       LiveKitConfig
 	Room          RoomConfig
@@ -166,6 +167,7 @@ func Load(mediaAPI bool) (Config, error) {
 		TeachersCallWebhookURL:   env("APP_CALLS_WEBHOOK_URL", ""),
 		TeachersCallWebhookToken: env("APP_CALLS_WEBHOOK_TOKEN", ""),
 		TeachersRoomNamespace:    env("APP_CALLS_ROOM_NAMESPACE", ""),
+		SignalingLimit:           envInt("APP_CALLS_SIGNALING_LIMIT", 2048),
 
 		LiveKit: LiveKitConfig{
 			APIURL:    env("LIVEKIT_API_URL", "http://localhost:7880"),
@@ -242,6 +244,9 @@ func (c Config) validate(mediaAPI bool) error {
 	}
 	if !mediaAPI {
 		return nil
+	}
+	if c.SignalingLimit < 0 || c.SignalingLimit > 1000000 {
+		return fmt.Errorf("invalid APP_CALLS_SIGNALING_LIMIT")
 	}
 	if c.LiveKit.APIKey == "" || c.LiveKit.APISecret == "" {
 		return fmt.Errorf("configure LIVEKIT_API_KEY and LIVEKIT_API_SECRET")

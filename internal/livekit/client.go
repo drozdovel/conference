@@ -110,15 +110,31 @@ func (c *Client) MuteParticipantAudio(ctx context.Context, room, identity string
 		if track.GetType() != livekit.TrackType_AUDIO {
 			continue
 		}
-		if _, err := c.room.MutePublishedTrack(ctx, &livekit.MuteRoomTrackRequest{
-			Room:     room,
-			Identity: identity,
-			TrackSid: track.GetSid(),
-			Muted:    true,
-		}); err != nil {
-			return muted, fmt.Errorf("mute track %s: %w", track.GetSid(), err)
+		if err := c.muteTrack(ctx, room, identity, track.GetSid()); err != nil {
+			return muted, err
 		}
 		muted++
 	}
 	return muted, nil
+}
+
+// MuteMicrophone mutes the published microphone tracks from a participant snapshot.
+func (c *Client) MuteMicrophone(ctx context.Context, room string, participant *livekit.ParticipantInfo) error {
+	for _, track := range participant.GetTracks() {
+		if track.GetSource() == livekit.TrackSource_MICROPHONE && !track.GetMuted() {
+			if err := c.muteTrack(ctx, room, participant.GetIdentity(), track.GetSid()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (c *Client) muteTrack(ctx context.Context, room, identity, sid string) error {
+	if _, err := c.room.MutePublishedTrack(ctx, &livekit.MuteRoomTrackRequest{
+		Room: room, Identity: identity, TrackSid: sid, Muted: true,
+	}); err != nil {
+		return fmt.Errorf("mute track %s: %w", sid, err)
+	}
+	return nil
 }

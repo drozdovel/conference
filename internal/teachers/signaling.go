@@ -40,12 +40,12 @@ func (s *Server) signaling(target *url.URL) http.HandlerFunc {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		callID, ownRoom := s.callID(grants.Video.Room)
+		callID, channel, ownRoom := s.mediaRoom(grants.Video.Room)
 		if !ownRoom {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		allowed, err := s.allowedParticipants(r.Context(), callID, []string{verifier.Identity()})
+		allowed, err := s.allowedParticipants(r.Context(), callID, channel, []string{verifier.Identity()})
 		if err != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -64,7 +64,7 @@ func validIdentity(identity string) bool {
 	return found && len(id) == 36 && err == nil && (kind == "account" || kind == "guest")
 }
 
-func (s *Server) allowedParticipants(ctx context.Context, callID string, identities []string) (map[string]bool, error) {
+func (s *Server) allowedParticipants(ctx context.Context, callID, channel string, identities []string) (map[string]bool, error) {
 	if _, err := uuid.Parse(callID); err != nil {
 		return nil, err
 	}
@@ -76,7 +76,8 @@ func (s *Server) allowedParticipants(ctx context.Context, callID string, identit
 	body, err := json.Marshal(struct {
 		CallID     string   `json:"callId"`
 		Identities []string `json:"identities"`
-	}{callID, identities})
+		Channel    string   `json:"channel,omitempty"`
+	}{callID, identities, channel})
 	if err != nil {
 		return nil, err
 	}
@@ -126,18 +127,18 @@ func (s *Server) recheckRooms(ctx context.Context) error {
 		return err
 	}
 	for _, room := range rooms {
-		callID, ownRoom := s.callID(room.Name)
+		callID, channel, ownRoom := s.mediaRoom(room.Name)
 		if !ownRoom || room.NumParticipants == 0 {
 			continue
 		}
-		if err := s.recheckRoom(ctx, room.Name, callID); err != nil {
+		if err := s.recheckRoom(ctx, room.Name, callID, channel); err != nil {
 			s.log.Warn("recheck room access", "room", room.Name, "err", err)
 		}
 	}
 	return nil
 }
 
-func (s *Server) recheckRoom(ctx context.Context, room, callID string) error {
+func (s *Server) recheckRoom(ctx context.Context, room, callID, channel string) error {
 	participants, err := s.lk.ListParticipants(ctx, room)
 	if err != nil {
 		return err
@@ -153,7 +154,7 @@ func (s *Server) recheckRoom(ctx context.Context, room, callID string) error {
 	}
 	allowed := map[string]bool{}
 	if len(humans) != 0 {
-		allowed, err = s.allowedParticipants(ctx, callID, humans)
+		allowed, err = s.allowedParticipants(ctx, callID, channel, humans)
 		if err != nil {
 			s.log.Warn("call access unavailable", "room", room, "err", err)
 		}
